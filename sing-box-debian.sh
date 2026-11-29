@@ -1011,7 +1011,7 @@ acme_issue() {
         ok "证书已存在且 30 天内不会过期,跳过签发"
     else
         info "申请证书 $DOMAIN (HTTP-01 / webroot) ..."
-        "$ACME_HOME/acme.sh" --issue -d "$DOMAIN" -w "$WEBROOT" --keylength ec-256 \
+        "$ACME_HOME/acme.sh" --issue -d "$DOMAIN" -w "$WEBROOT" --keylength ec-256 --server letsencrypt \
             || die "证书签发失败。逐项检查:
   1) $DOMAIN 的 A 记录是否已指到本机(灰云,别开 CDN 代理)
   2) 安全组是否放行 80
