@@ -92,6 +92,7 @@ hysteria2://<password>@<ip>:<port>?sni=你的域名#节点名
 - 域名必须是**灰云（DNS only）**直接解析到本机，橙云（代理）会导致 ACME HTTP-01 失败
 - 80 端口需放行（ACME 验证 + 回落站前置）
 - `acme.sh` 续期钩子会自动调 `sb reload-cert`（nginx reload + 重启 sing-box），证书到期前自动换新
+- 签发 CA **固定 Let's Encrypt**（`--server letsencrypt`，2026-11-29 起）：不跟随 acme.sh 出厂默认（ZeroSSL），避开 ZeroSSL 对新域名的 order 卡死；已有证书续期仍跟随各自记录的 CA，不受影响
 
 **443 归谁，按 `VLESS_PORT` 决定**（v1.3 起）：
 
