@@ -35,7 +35,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4"                      # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4.1"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -55,7 +55,11 @@ ENABLE_HY2="${ENABLE_HY2:-}"
 #       回源证书是自签(CF SSL 模式须为 Full;strict 会 526)。
 ENABLE_CF="${ENABLE_CF:-}"            # 0/1
 CF_DOMAIN="${CF_DOMAIN:-}"            # 回源域名(CF 里必须橙云),同时是证书 SNI
-CF_PORT="${CF_PORT:-}"                # 443/2053/2083/2087/2096/8443,默认 2053
+CF_PORT="${CF_PORT:-}"                # 本机监听(回源)端口:443/2053/2083/2087/2096/8443,默认 2053
+# 对外端口:客户端链接里写的端口。留空 = 与 CF_PORT 相同。
+# 用途:本机 443 被 nginx/宝塔占着时,让 CF 走 2053 回源、但链接仍写 443 ——
+#       前提是 CF 侧加一条 Origin Rule 把 Destination Port 改成 CF_PORT(见 ask_cf_config 提示)。
+CF_PUB_PORT="${CF_PUB_PORT:-}"
 CF_PATH="${CF_PATH:-}"                # WS 路径,默认 /vless-ws
 CF_OPT_HOST="${CF_OPT_HOST:-}"        # 优选入口(客户端实际连的域名/IP)
 CF_CRT="$CONF_DIR/cf.crt"             # 自签证书(CF→源站这一段用)
@@ -311,6 +315,9 @@ check_cf_port() {  # $1=端口  在 CF 支持列表内返回 0
     return 1
 }
 
+# 链接里给客户端用的端口:CF_PUB_PORT 留空时等于 CF_PORT(老配置行为不变)
+cf_pub() { printf '%s\n' "${CF_PUB_PORT:-$CF_PORT}"; }
+
 ask_cf_config() {
     info "CF CDN 需要:一个已橙云的域名 + 回源端口。CF 只认 $CF_PORT_LIST 这 6 个端口。"
     ask_text CF_DOMAIN "$(printf 'CF 回源域名(必须已橙云,如 syd1.example.eu.org): ')" ""
@@ -332,6 +339,20 @@ ask_cf_config() {
         break
     done
     CF_PORT="$_p"
+
+    # 对外端口:本机 443 被占时的解法 —— 回源走别的端口,链接仍写 443
+    if [ -z "${CF_PUB_PORT:-}" ]; then
+        printf '对外端口 [回车=与回源端口相同;若本机 443 被占用、想用 443 做入口就填 443]: '
+        CF_PUB_PORT="$(tty_read)" || CF_PUB_PORT=""
+    fi
+    while [ -n "${CF_PUB_PORT:-}" ] && ! check_cf_port "$CF_PUB_PORT"; do
+        printf '重新输入对外端口(直接回车=与回源端口相同): '
+        _v="$(tty_read)" || _v=""
+        [ -z "$_v" ] && { CF_PUB_PORT=""; break; }
+        CF_PUB_PORT="$_v"
+    done
+    # 与回源端口相同就没必要单独存,留空更干净
+    [ "${CF_PUB_PORT:-}" = "$CF_PORT" ] && CF_PUB_PORT=""
 
     # WS 路径:回车默认 /vless-ws
     ask_text CF_PATH "$(printf 'WS 路径(回车默认 /vless-ws): ')" "/vless-ws"
@@ -365,10 +386,10 @@ ask_cf_config() {
             ;;
         *) warn "无效选择 $_sel,已用默认 www.visa.com.hk"; CF_OPT_HOST="www.visa.com.hk" ;;
     esac
-    ok "CF CDN: $CF_DOMAIN:$CF_PORT$CF_PATH  经 $CF_OPT_HOST 加速"
+    ok "CF CDN: 本机监听 $CF_PORT,链接对外 $(cf_pub)$CF_PATH  经 $CF_OPT_HOST 加速"
     if [ "$CF_PORT" != "443" ]; then
         warn "回源端口是 $CF_PORT(非 443),CF 默认回源到 443,必须加一条 Origin Rule:"
-        warn "  CF 面板 → Rules → Origin Rules → 主机名 $CF_DOMAIN 时 Destination Port = $CF_PORT"
+        warn "  Rules → Origin Rules → 主机名 $CF_DOMAIN 时 Destination Port = $CF_PORT"
         warn "  另:SSL/TLS 模式须为 Full(自签证书),strict 会报 526"
     fi
 }
@@ -422,6 +443,8 @@ _sq() { printf "'%s'" "$(printf '%s' "$1" | tr -d "'")"; }
 
 save_params() {
     mkdir -p "$CONF_DIR"
+    # 对外端口与回源端口相同时不落盘(留空 = 沿用 CF_PORT,少一个可能不一致的来源)
+    [ "${CF_PUB_PORT:-}" = "${CF_PORT:-}" ] && CF_PUB_PORT=""
     cat > "$PARAMS" <<EOF
 ENABLE_VLESS=$ENABLE_VLESS
 ENABLE_HY2=$ENABLE_HY2
@@ -443,6 +466,7 @@ FALLBACK_PORT=$(_sq "${FALLBACK_PORT:-8001}")
 CERT_DIR=$(_sq "${CERT_DIR:-}")
 CF_DOMAIN=$(_sq "${CF_DOMAIN:-}")
 CF_PORT=$(_sq "${CF_PORT:-2053}")
+CF_PUB_PORT=$(_sq "${CF_PUB_PORT:-}")
 CF_PATH=$(_sq "${CF_PATH:-/vless-ws}")
 CF_OPT_HOST=$(_sq "${CF_OPT_HOST:-www.visa.com.hk}")
 EOF
@@ -478,6 +502,7 @@ load_params() {
     : "${ENABLE_CF:=0}"
     : "${CF_DOMAIN:=}"
     : "${CF_PORT:=2053}"
+    : "${CF_PUB_PORT:=}"
     : "${CF_PATH:=/vless-ws}"
     : "${CF_OPT_HOST:=www.visa.com.hk}"
     # own 模式必须自洽:没有域名/证书目录就当参数残缺,直接拦住
@@ -496,6 +521,10 @@ load_params() {
     if [ "$ENABLE_CF" = "1" ]; then
         [ -n "$CF_DOMAIN" ] || die "参数异常: ENABLE_CF=1 但 CF_DOMAIN 为空,请执行: sb -e CF_DOMAIN=你的域名"
         [ -n "$CF_PORT" ]   || die "参数异常: ENABLE_CF=1 但 CF_PORT 为空,请执行: sb -e CF_PORT=2053"
+        # 对外端口只在「与回源端口不同」时才有值,且必须落在 CF 支持列表内
+        if [ -n "$CF_PUB_PORT" ]; then
+            check_cf_port "$CF_PUB_PORT" || die "参数异常: CF_PUB_PORT=$CF_PUB_PORT 不在 CF 支持列表($CF_PORT_LIST)"
+        fi
     fi
 }
 
@@ -952,13 +981,18 @@ show_links() {
         fi
     fi
     if [ "${ENABLE_CF:-0}" = "1" ]; then
-        # 链接里的地址是优选入口(CF 边缘),端口是 CF 侧端口,sni/host 都是回源域名。
-        # 客户端连到的是 Cloudflare 的真证书,所以不需要 insecure / allowInsecure。
+        # 链接里的地址是优选入口(CF 边缘),端口用对外端口(CF_PUB_PORT,留空则=CF_PORT),
+        # sni/host 都是回源域名。客户端连到的是 Cloudflare 的真证书,所以不需要 insecure。
         _p="$(printf '%s' "$CF_PATH" | sed 's#/#%2F#g')"
+        _pp="$(cf_pub)"
         _n3="$(urlencode "${NODE_NAME} CF")"
-        echo "vless://${UUID}@${CF_OPT_HOST}:${CF_PORT}?encryption=none&security=tls&sni=${CF_DOMAIN}&fp=chrome&alpn=http%2F1.1&type=ws&host=${CF_DOMAIN}&path=${_p}#${_n3}"
+        echo "vless://${UUID}@${CF_OPT_HOST}:${_pp}?encryption=none&security=tls&sni=${CF_DOMAIN}&fp=chrome&alpn=http%2F1.1&type=ws&host=${CF_DOMAIN}&path=${_p}#${_n3}"
         echo ""
-        info "CF 优选入口: ${CF_OPT_HOST}  (换入口只改 @ 后面那段,其余不动)"
+        if [ "$_pp" != "$CF_PORT" ]; then
+            info "CF 优选入口: ${CF_OPT_HOST}  对外 ${_pp} → 回源本机 ${CF_PORT}(需 Origin Rule)"
+        else
+            info "CF 优选入口: ${CF_OPT_HOST}  (换入口只改 @ 后面那段,其余不动)"
+        fi
     fi
     printf "${CYN}==============================${NC}\n"
 }
@@ -1464,13 +1498,24 @@ do_doctor() {
         else
             _ck cf证书 0 "缺失: $CF_CRT"
         fi
-        # 经 CF 边缘回源:52x = CF 连不上源站(多半是 Origin Rule 端口没设)
-        _code="$(curl -s -o /dev/null -w '%{http_code}' -k --max-time 12 "https://$CF_DOMAIN:$CF_PORT/" 2>/dev/null)"
+        # 经 CF 边缘回源:测的是「对外端口」(cf_pub),双端口场景下正好验证 Origin Rule 是否生效
+        _cp="$(cf_pub)"
+        _code="$(curl -s -o /dev/null -w '%{http_code}' -k --max-time 12 "https://$CF_DOMAIN:$_cp/" 2>/dev/null)"
         case "$_code" in
             52*) _ck "CF回源" 0 "CF 报 $_code —— 检查 Origin Rule 的 Destination Port 是否为 $CF_PORT" ;;
             000) _ck "CF回源" 0 "无响应 —— 域名没解析/没橙云/端口被墙" ;;
-            *)   _ck "CF回源" 1 "经 $CF_DOMAIN:$CF_PORT 返回 $_code" ;;
+            *)
+                if [ "$_cp" = "$CF_PORT" ]; then
+                    _ck "CF回源" 1 "经 $CF_DOMAIN:$_cp 返回 $_code"
+                else
+                    _ck "CF回源" 1 "经 $CF_DOMAIN:$_cp 返回 $_code(回源本机 $CF_PORT)"
+                fi
+                ;;
         esac
+        # 双端口:提醒 Origin Rule 是链路成立的前提
+        if [ "$_cp" != "$CF_PORT" ]; then
+            _ck "OriginRule" 1 "对外 $_cp → 本机 $CF_PORT(规则不在本机,改错会 52x)"
+        fi
     fi
 
     # 3 handshake 指向是否与模式一致(只有 reality 才有 handshake)
@@ -1629,16 +1674,19 @@ do_info() {
         if [ -n "$_sbv" ]; then
             printf '  sing-box  : v%s\n' "$_sbv"
         else
-            printf '  sing-box  : %s\n' "${RED}无法执行 —— 查 ldd $BIN 是否有 not found${NC}"
+            printf '  sing-box  : %b\n' "${RED}无法执行 —— 查 ldd $BIN 是否有 not found${NC}"
         fi
     else
-        printf '  sing-box  : %s\n' "${RED}二进制缺失${NC}"
+        printf '  sing-box  : %b\n' "${RED}二进制缺失${NC}"
     fi
     printf '  服务器 IP : %s\n' "$_ip"
     printf '  节点名称  : %s\n' "$NODE_NAME"
     printf '  SNI       : %s\n' "$SNI"
     if [ "${ENABLE_CF:-0}" = "1" ]; then
         printf '  CF 域名   : %s  (回源 %s/TCP, WS 路径 %s)\n' "$CF_DOMAIN" "$CF_PORT" "$CF_PATH"
+        if [ "$(cf_pub)" != "$CF_PORT" ]; then
+            printf '  CF 对外   : %s/TCP  %b\n' "$(cf_pub)" "${YLW}(需 CF Origin Rule: Destination Port = $CF_PORT)${NC}"
+        fi
         printf '  CF 优选   : %s\n' "$CF_OPT_HOST"
     fi
     printf '  配置文件  : %s\n' "$CONF_DIR/config.json"
@@ -1678,6 +1726,9 @@ show_current() {
     if [ "${ENABLE_CF:-0}" = "1" ]; then
         printf '  CF 域名   : %s\n' "${CF_DOMAIN:-未设置}"
         printf '  CF 端口   : %s   WS 路径: %s\n' "${CF_PORT:-未设置}" "${CF_PATH:-未设置}"
+        if [ "$(cf_pub)" != "${CF_PORT:-}" ]; then
+            printf '  CF 对外   : %s  (回源仍是 %s,需 Origin Rule)\n' "$(cf_pub)" "${CF_PORT:-}"
+        fi
         printf '  CF 优选   : %s\n' "${CF_OPT_HOST:-未设置}"
     fi
     printf "${CYN}==============================${NC}\n"
@@ -1854,9 +1905,18 @@ do_edit() {
                 ENABLE_CF)    case "$_val" in 0|1) ENABLE_CF="$_val"    ;; *) die "ENABLE_CF 只能是 0 或 1" ;; esac ;;
                 CF_DOMAIN)   check_sni "$_val" || die "CF 回源域名非法: $_val"; CF_DOMAIN="$_val" ;;
                 CF_PORT)     check_cf_port "$_val" || die "CF 端口不可用: $_val"; CF_PORT="$_val" ;;
+                CF_PUB_PORT)
+                    # 允许显式置空(=与回源端口相同)
+                    if [ -n "$_val" ]; then
+                        check_cf_port "$_val" || die "CF 对外端口不可用: $_val"
+                        CF_PUB_PORT="$_val"
+                    else
+                        CF_PUB_PORT=""
+                    fi
+                    ;;
                 CF_PATH)     check_cf_path "$_val" || die "WS 路径非法: $_val"; CF_PATH="$_val" ;;
                 CF_OPT_HOST) check_sni "$_val" || die "优选入口非法: $_val"; CF_OPT_HOST="$_val" ;;
-                *) die "不支持修改: $_k (可用: NODE_NAME SNI VLESS_PORT HY2_PORT UUID HY2_PASS SHORT_ID ENABLE_VLESS ENABLE_HY2 ENABLE_CF CF_DOMAIN CF_PORT CF_PATH CF_OPT_HOST)" ;;
+                *) die "不支持修改: $_k (可用: NODE_NAME SNI VLESS_PORT HY2_PORT UUID HY2_PASS SHORT_ID ENABLE_VLESS ENABLE_HY2 ENABLE_CF CF_DOMAIN CF_PORT CF_PUB_PORT CF_PATH CF_OPT_HOST)" ;;
             esac
         done
         [ "$ENABLE_VLESS" = "1" ] || [ "$ENABLE_HY2" = "1" ] || [ "${ENABLE_CF:-0}" = "1" ] || die "至少保留一个协议"
@@ -1872,6 +1932,8 @@ do_edit() {
                || { [ "$ENABLE_HY2" = "1" ] && [ "$CF_PORT" = "$HY2_PORT" ]; }; then
                 die "CF 端口不能与其他协议端口相同"
             fi
+            # 对外端口 == 回源端口时不必单独存
+            [ "${CF_PUB_PORT:-}" = "$CF_PORT" ] && CF_PUB_PORT=""
         fi
         apply_edit "$_need_cert"
         return
@@ -1892,9 +1954,10 @@ do_edit() {
         printf "  ${CYN}8${NC}) 启用/禁用协议 ${DIM}(含 CF CDN)${NC}\n"
         printf "  ${CYN}9${NC}) 只看分享链接\n"
         printf " ${CYN}10${NC}) CF CDN 回源域名 ${DIM}(改了自动重签自签证书)${NC}\n"
-        printf " ${CYN}11${NC}) CF CDN 回源端口 ${DIM}($CF_PORT_LIST)${NC}\n"
-        printf " ${CYN}12${NC}) CF CDN 优选入口 ${DIM}(换加速 IP / 域名)${NC}\n"
-        printf " ${CYN}13${NC}) CF CDN WS 路径\n"
+        printf " ${CYN}11${NC}) CF CDN 回源端口 ${DIM}(本机监听,$CF_PORT_LIST)${NC}\n"
+        printf " ${CYN}12${NC}) CF CDN 对外端口 ${DIM}(本机 443 被占时填 443,需 Origin Rule)${NC}\n"
+        printf " ${CYN}13${NC}) CF CDN 优选入口 ${DIM}(换加速 IP / 域名)${NC}\n"
+        printf " ${CYN}14${NC}) CF CDN WS 路径\n"
         printf "  ${CYN}0${NC}) 退出\n"
         printf '请选择: '
         _c="$(tty_read)" || break
@@ -1970,6 +2033,22 @@ do_edit() {
                 ;;
             12)
                 if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
+                printf '新对外端口(当前 %s,可选 %s): ' "$(cf_pub)" "$CF_PORT_LIST"
+                printf '\n  回车 = 与回源端口(%s)相同;本机 443 被占用时填 443 并配 Origin Rule\n' "$CF_PORT"
+                printf '输入: '
+                _v="$(tty_read)" || break
+                if [ -z "$_v" ]; then
+                    CF_PUB_PORT=""; ok "对外端口 = 回源端口 $CF_PORT"; apply_edit 0
+                elif check_cf_port "$_v"; then
+                    [ "$_v" = "$CF_PORT" ] && CF_PUB_PORT="" || CF_PUB_PORT="$_v"
+                    apply_edit 0
+                    if [ -n "${CF_PUB_PORT:-}" ]; then
+                        warn "记得在 CF 加 Origin Rule: $CF_DOMAIN → Destination Port = $CF_PORT"
+                    fi
+                fi
+                ;;
+            13)
+                if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
                 printf '\n常用优选入口:\n'
                 printf "  ${CYN}[1]${NC} www.visa.com.hk       ${DIM}104.18.21.*   企业级 · 三网最优${NC}\n"
                 printf "  ${CYN}[2]${NC} www.shopify.com       ${DIM}172.64.145.*  企业级 · 独立段${NC}\n"
@@ -1996,7 +2075,7 @@ do_edit() {
                 esac
                 CF_OPT_HOST="$_h"; apply_edit 0
                 ;;
-            13)
+            14)
                 if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
                 printf '新 WS 路径(当前 %s): ' "$CF_PATH"
                 _v="$(tty_read)" || break
@@ -2375,6 +2454,7 @@ do_help() {
                sb -e CF_PORT=2053 CF_PATH=/vless-ws   改回源端口 / WS 路径
                sb -e CF_DOMAIN=syd1.example.eu.org    换回源域名(自动重签自签证书)
                sb -e ENABLE_CF=1 CF_DOMAIN=xxx        给老节点补装 CF CDN
+               sb -e CF_PORT=2053 CF_PUB_PORT=443     本机听 2053、链接写 443(需 Origin Rule)
 
   版本自检:    敲 sb 进菜单 —— 远端有新版时,菜单上方会自己冒出黄色提示
                或 sb -U 立即比对(顺便可一键升)
@@ -2389,6 +2469,7 @@ do_help() {
   NODE_NAME                  节点名,默认主机名
   SB_VERSION                 sing-box 版本,默认取最新 release
   CF_DOMAIN / CF_PORT / CF_PATH / CF_OPT_HOST   CF CDN 参数(见下)
+  CF_PUB_PORT                链接里的对外端口,留空=与 CF_PORT 相同
 
 Cloudflare CDN 节点(vless + ws + tls,可选,默认不装):
   链路  客户端 → CF 边缘(优选入口) → 本机 CF_PORT
@@ -2396,6 +2477,8 @@ Cloudflare CDN 节点(vless + ws + tls,可选,默认不装):
   证书  自签 ECDSA(只用于 CF→源站这一段;客户端看到的是 CF 自己的证书)
   ★ 回源端口不是 443 时,必须在 CF 加 Origin Rule:Destination Port = CF_PORT
   ★ CF SSL/TLS 模式须为 Full;设 Full(strict) 会报 526
+  ★ 本机 443 被占用时:CF_PORT=2053 + CF_PUB_PORT=443 + Origin Rule(443→2053),
+    这样链接里永远是 443,客户端感知不到非标端口
   优选入口(方案 A,装完可用 sb -e 随时换):
     [1] www.visa.com.hk       104.18.21.*    企业级 · 三网最优
     [2] www.shopify.com       172.64.145.*   企业级 · 独立段

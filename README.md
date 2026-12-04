@@ -135,7 +135,29 @@ sb -e ENABLE_CF=0                      # 关掉，reality / hy2 不受影响
 | 回源端口 | 只能从 CF 支持的 6 个里挑：`443` / `2053` / `2083` / `2087` / `2096` / `8443`。**不等于 443 时**要在 CF 加一条 Origin Rule：主机名匹配 → `Destination Port = 你选的端口`（CF 默认回源到 443） |
 | SSL 模式 | `Full`。回源证书是本脚本自签的 ECDSA（10 年），`Full (strict)` 会报 526 |
 
-**优选入口**内置 6 选 1（装完可用 `sb -e` 的第 12 项随时换）：
+### 本机 443 被占用怎么办
+
+宝塔、nginx 多站点这类机器，443 抢不到。用 **`CF_PUB_PORT`** 把「对外端口」和「回源端口」拆开：
+
+```bash
+sb -e CF_PORT=2053 CF_PUB_PORT=443
+```
+
+- 本机只监听 **2053**（`CF_PORT`），443 留给别的服务
+- 生成的链接里写的是 **443**（`CF_PUB_PORT`），客户端感知不到非标端口
+- 但必须在 CF 加一条 **Origin Rule**，否则 CF 收到 443 会照旧回源到源站的 443：
+
+```
+Rules → Origin Rules → Create rule
+  Hostname 等于 <你的域名>
+  Destination Port → Rewrite to 2053
+```
+
+`CF_PUB_PORT` 留空时等于 `CF_PORT`（老配置行为不变）。`sb doctor` 会额外检查这条链路：报 `52x` 就是 Origin Rule 没生效。
+
+> 反过来，如果本机 443 是空着的，直接 `CF_PORT=443` 最简单 —— 不用配 Origin Rule，少一个失败点。
+
+**优选入口**内置 6 选 1（装完可用 `sb -e` 的第 13 项随时换）：
 
 | # | 入口 | 段 | 说明 |
 |---|---|---|---|
