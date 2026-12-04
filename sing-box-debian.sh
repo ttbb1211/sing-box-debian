@@ -21,15 +21,21 @@
 #  v2.0 新增「伪装模式」: steal(借用大厂,默认) / own(自建伪装站点,自有域名+真证书)
 #    sb domain        一键「自建伪装站点」:签 LE 证书 + 装 nginx 回落站 + 改配置 + 出链接
 #    sb domain --adopt  只把现有手工配置反填进 params.env,不重建
-#    sb doctor        体检(服务/端口归属/handshake/证书/解析/回落站)
+#    sb doctor        体检(服务/端口归属/handshake/证书/解析/回落站/CF 回源)
 #    sb backup        备份配置      sb rollback  回滚到上一份备份
 #    sb site          伪装站点模板(内置 tech / poetry 两套)
 #    sb reload-cert   给 acme.sh 当续期钩子(nginx reload + 同步证书 + 重启)
+#
+#  v1.4 新增 Cloudflare CDN 节点(vless + ws + tls,可与 reality/hy2 并存):
+#    装的时候选 4(仅 CF) 或 5(全部);CF 端口默认 2053,只认 443/2053/2083/2087/2096/8443
+#    回源证书自签(ECDSA),CF SSL 模式须为 Full;非 443 端口要在 CF 加 Origin Rule 指端口
+#    优选入口内置 6 选 1(1 个 VISA + shopify/udacity/time.is/digitalocean + 手动输入)
+#    装完用 sb -e 的 10~13 项改域名/端口/优选入口/WS 路径
 # =============================================================
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.3.1"                      # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4"                      # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -44,6 +50,17 @@ NODE_NAME="${NODE_NAME:-}"
 SB_VERSION="${SB_VERSION:-}"
 ENABLE_VLESS="${ENABLE_VLESS:-}"
 ENABLE_HY2="${ENABLE_HY2:-}"
+# ---------- Cloudflare CDN 相关(vless + ws + tls,默认关闭,老用户行为不变) ----------
+# 原理:客户端 → CF 边缘(优选入口) → 回源本机 CF_PORT。CF 只认自己那 6 个 HTTPS 端口,
+#       回源证书是自签(CF SSL 模式须为 Full;strict 会 526)。
+ENABLE_CF="${ENABLE_CF:-}"            # 0/1
+CF_DOMAIN="${CF_DOMAIN:-}"            # 回源域名(CF 里必须橙云),同时是证书 SNI
+CF_PORT="${CF_PORT:-}"                # 443/2053/2083/2087/2096/8443,默认 2053
+CF_PATH="${CF_PATH:-}"                # WS 路径,默认 /vless-ws
+CF_OPT_HOST="${CF_OPT_HOST:-}"        # 优选入口(客户端实际连的域名/IP)
+CF_CRT="$CONF_DIR/cf.crt"             # 自签证书(CF→源站这一段用)
+CF_KEY="$CONF_DIR/cf.key"
+CF_PORT_LIST="443 2053 2083 2087 2096 8443"
 
 # ---------- 伪装模式相关(默认 steal,老用户行为不变) ----------
 TLS_MODE="${TLS_MODE:-}"              # steal | own
@@ -62,7 +79,7 @@ ACME_HOME="/root/.acme.sh"
 THEME_TECH_B64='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'
 THEME_POETRY_B64='H4sIAAAAAAAAA+xcWW9bSXb2c/8KRkGAJGjZsmRJE7dbQNAJEiTAJEHnJY+0RNvsliWDonuZRgBSXMRFXCRr42ZJ1motJCVS4i4C81PGrLr3PvVfyHfqXFLU4iUZ2/FgfEFYl3XrVtVZ6tT31Sn65q0bH/zqwzU8OHijbwh/h+7Q39t9fbdVuXnduD3YP3y7f2B4aGDoBp4O3x68YRn88EO7cePplNPqsFhu/P3YY/uEfcrpsDonHR+j40/junnLPjFm++nmI+fj8Q/VBxl46M6d19l/YKC/2/4ov90/3Ddww9L3oQbUff2Z2//eX/zDv33zn//17/9oIQ8Y+eIe/bGMWyceft3zu0e93/y2h8ps1jH8eWxzWi2jj6yOKZvz656nzge9v+lpF09YH9u+7vnBbvvxyaTD2WMZnZxw2iZQ7Uf7mPPR12O2H+yjtl715UsLFO20W8d7p0at47avb1MjTrtz3DYiw2d6fNNI+S2/L1nk8o6eW5ZLeT1Xu3eLK1zobcw2NeqwP3HaJye6OkRtvPbK5ZYhL25+rc8ayZgMhvVsvlUOa0lvq+zSpivSU5CFxVeuaep93D7xvcVhG/+6Z8r587ht6pHNBhkeOWwPzJKbo1NTVPGWqYr7k2M/48+Y/QfL6Lh1agpyOqxPUOMLi0Wpy+ZoP3hsnXJSCR5aLPT09rmYaO+2WfykXX/q6f2ekW7ZL0lw79YTeoWHYnNwl5237RNOx2TPiNhMGzOzeLlV2cb7wn0q00EI3ipvitiWaDY076nhSraqfnqaP0LTIr2rNxN4CzpplSMyEG81nmkF6r5VWaWS4DMtu9wpRzWZKmKIWjosmh7p8aFEDY4GNGHtaOZnm9XRM9KqouEZ/Ct8h/du4THXszqc9tFxW7suLOj4uaOp/pF7VtMKTyannFO3ph5ZJ757qoJVz4j2siqOjjAAI7XbqoRFPHrvlnUEeum/rNIxq9OGEVQyMh0QtSb0YCrxQiX7Q9uUE81Gw1qtKPwJI5Mg2WtRmdki8Vdy8ngdahQbeWO1gEe6a5YKg65OoeFpSHdeBPJiqyE2vSKd15vptlrIZqa4/xfZv7NPTNlM0V+5QsbCtja3+soVpt6qi2S9XLFVc7UqgTerQfj2SQ0Rd6u68AY1kC9sL8EJW9UqPpCsVU/qnllSSbuEeoRiymR5GVjSs2WR9cj0ARQGn2Kd6dmXqIyaqIbJ956UMWafePjANvHw/qSpEbioXF4zNqLKGeheJopv8YeyhxQRyLTKwTcoQpbCenMGPiPS1Y6nkfXDMb1Rl6HQK7hBovjKFRHzcPFZ1ME96usnJblwhhmLWfaexEbwnZx6ZDdl5gAHQ7Vqp61q+C3SVhdMs1cyb5I25IVDaQcHUAoqG+4IjCaXT4WLJoM4XObYoc/sidKRjM7D0SGesbL6WgkfTE46KUyp/qaeWCc6gc5mJSFULLx3i560BzXy+5eW/r7+IUtXoDSbbreGUIzgSxHZDMW3eP36/15P/9Sum7fYsz5kH/8r/D+s8B/w4mf8/zGutv27I8v77uMt+P/OAHzjov3vDAwPf8b/H+P6xPD/xRVNsYDzJaBNAd6E1m/evPXHAnaaEL2XEfvlpfYqbm8vs+cwV1SK16y6F4F714CoXx6QWgNF3SV2wtwxgCdDOy3u1xaOCG6lgzJ7goXZWC5qmXVgLS3jIlRSreIGkBx8Qaar+mkI9/Tv8Zm29ZzBvtasiZkqEApBteUdLPC0rpeX8FQGz7Ccy4WcMf9CO1igkpCX0OZW1vDNA21S14AI2Vm8DnxIDabyDHCIRkBBGGTWJSKLXWyA5YkTkMZQSKTTkNhMUuu+F/RBixhQNQVmAZR5+U2FRlzQPODkr/XkvfsjIDYAWzwQ4dtFORGb1HNlmvuAx9NUI5Zr1bb0EkF1vhepfZE6wVctXdcyKRncZ2Snr0OciJ7d1HN+0oavLBd9EEfW5lBBRGuqhYg83BCbO9Ib0wHzZ6ZZFfTi+qyplkD+QjuHxD6hRsgk3GlAdGN6Q3ibBKEba6gpzpbp32hNrm51tyBXolqiQS2Aqx3GlV3CaASqApyEFqkFInN76KJzA7YB1kKVvTHpygAFKxB+TTW9mUIj16m5OttR8x+DBMkPynsE+guL8FTQbS3qVWL7tfWsyD4X29PycJOcJhihyaLaB6OAjkQzAQ8WuUqrtgLdaQuKAK+fsb5EYB/D+LWewtjkahy9tMpFbXEWXdCo/AkaWGyFWGrVr0/P6tNBovzVMM0N7xy0SbRxpspKxNQiLSvuJoMRdjR5sK6/2IeFRPxA33FjkITwl9f0s4oeb0gQrfgOPrAEcP4fXAv4oAIXKuS/yYpGy8wTRWyPGGLzxFiv0uwKRvSdIGQxMs+hBJIrlrvW54PdxiAqhptk0Ugfs9Jp6O4YD1EG5lDHSJzKcgjuI9Muc4IpK/LcE7E5LZqnAc2so1koC+MWDUzrCAnQXGnfQJ7IBe8LzJHfBcPEb9fqYnNJ2y2QDbraadUW+XWR3ebX2fdhP5pJuZRedbNn0BzanibngJtPVziwsXOQFMfrWs0vPYUrGonSFgXNuKpfNPdpwleK1MfCrowGRSpF0Sx9gBGTWx1SzIRqjMUmvJ1M3VxRYcJFUwnRMlHDOIwUcVKZL4pKgbc9KCCo3Q6xuUfdeWMc3C4tAKSUizy3VSbbQhdaLQEnBedF4L0sg77tJrnTQRYaEwGjb9VKwlUnsyjFsLfwdGXLd+YdjQ9zpHLMs8BUZ6UoNkkReMRkW2SD+BgZ2sEQmThUg/klAn5jXgnmTnZmOiRRG2JpfUtFJRI72UVXLy1x962j3/cQJ+3+fr7wnu8k94z8wR+3ICDD97BKGOsnTE7NzSGmbp/J4SdwtfH/pQ2V99rHW/D/4MBAF/4fGgD+H+wb+rz//1GuTwv/X7uL9+mwgNdsMr4rF7i63/huXOBCue2xOaBLAVOppWdEZJMYnyy8IK3xFmV3+DRfGtGj+0A32sumfL4sg89E7BQgSK3Bi2J7V8RXxWK5VV4QZ3EGt9e1oe1XZGZJD80bz8N6o6Z70sbLA1qH8m7pWvy1vkrI+tmc5lklddVqWGO1hdXXNCaXEqJwKFe2MHoRr4BsGP55WhPPssJfopujIyxzcimt+XZEpKilynoz+prGsPBg1RHxOSIc8R1tblVsEhwB1mEwf60hLzV2vkrx0m3uh0cIyuVjohpTowuoBbNKiCINVJCEbWFkMvUyAUx5nJCVJcP9rFU+NNwz6I7AbGpX+ErCFzCZRXwWStaSfi1c18KMhBJa+IBW+50ggZnSse6aNdzTGCS1uehrNdIMny+gC1kgvMJb0J0OaF86lWJEymC1VX8O8oQ6+voG6gDrivK2fmKyOKYNtHGfU6ACAIP3vWtLbaBTE6FdIi2lMKM8zowQoHWp4ZryeDlJ0JHKBDa1JUKLpmyRDlnoLuSOjGoNYNtsf2Ye7eslGPKlzC/oZx4ROr4sf6scMlYWCfpuEXnCa2j0Wi/t6lj1tNL8D1GP4R0Aa2BQoCfpy3PPwGjS4yMgVtgCdaKs2gk9wtzRI0E0yoRG5haMvTk0DWRMTauZBzSIPrSdCCPpVi1KIiaSor6G6SZCCnPVlqSrRowyeKbYn6JpvhIl2QjiubX9BPHEBg2vQ/8vyK1Ud+1Ui4hymezbeAZCpB/t6bsu5grCNc8cRCF35SRAzKmi3pxrVaPkQsmYyHrYf1gR1E5oF/IrxEg+QN6C0aukGMHawBzwrQyskI7V1GKj4xHxXrU7INdKJuXGzDmMC2JMl40YVkYMEoFsHMjQCk2ybEWuPCPCuYhZlST/dqfZX4lxXB8aIgpS7xkrBeZ7nOwEDwBCV95MmtYO5nRvmZQyG4SyoGB2egbcem7L2F8RPooNagthiYxQQ7zcYu96TSAxaeEFwVCDB0E+56M8GqrSV6YbS2n2SLBD5XWY5kVyYsXlqXsw5udpk0oGIyISwiAomExvoL62fiCDKaJkoTVMA/C9TgVukLpIY4gUMoki4L4R1fMlklMpV0vVQbs5l4VJxupD2OFyM0usOBQ5gpqFWnZdvXLFG6+Nv0wKmSmrzGUE3IcY/YzfzDgrjbIuuT47XucVLmTVErfYLCLmkvzZE72Uo+Fm8zxPzGmdMqMH6tAk9Jc4Val5T6Eg5r4dD6cGs6fkCIvFdqB3oRooPylLkXoqqRTITdTmDhR9ZZNLzXjz/eVTMwwoAoY1QRy7yWI1ryg9b1XCevGA3Il3WCrkY1g0MCtoz+lsWSvukEiK6Yu6S4/MkwzpvBm4qindA1vltNUtLC8wDoKeSeGaPhluQvXwcwwDHmHMRIyZmBn9MWPTB+QCfoormFyIip/53p/r1eZ/56cL3n8fb+N/g8O3z/kf5Qlv3+kbvvOZ/32M69Pif28+1/LpEMG3nb95R0Z4zVGc988IeaBKd5moWPQbyfh1nImrAcBo+zkMh3YM69ucZ8AN7ZuuHgGJiEiUl6preVfVC9gpE8/ki229WdIzRT1zqrZKU6KcAbmjc2LBFZlJGxXP64jg8Y48KUEttDscW6M8V2GPFsJnGW0hjwVSJpe0aBD9AO2+ro3DTWB2ADZx5iPg22yIpt9kIMBWQMNAPaVj6VkBFHg32veux6BIXREPSCG0BKyshA+aB6BAY6brrer6pUIs8a365qVCrb4EJ6fVXxFNQl5dT2mbeW7V3I2uxEViF2u6Xt0nnOjzAAkYy1lROda9ftQnEhQ+kO5dGJfG3EgbnjntoGoCrBDMSjhMzlYpMZPevUIrA3MEU9JhSuaobMQ7n/LqwCJfgE4J1l3AbIzZr3W37nwKP+rOp5D+TGymcivzW2I2QXAO7ajRcCKJWlOey6cZKUOSK3IXrEh8JQGO14GbgPeV0ao8czuFv9ZXRQpImjbxaYKDCoEUewr6SYnySiopyNbuWEDMHHIjnX14s37ZBWdFg0QFmSt2dd2Zk4qOhFinfKhMb7qlax50TAsSHO/kHuRcCJo0j25mtrUooUUibpWonJ8XuzNXKdWhsVwkFKpoi7kdoJKc5l6IKgS8pF7PnTlCpq56xdyuCPi50Mz2weBqbptJlWoVzMOc5KEQT3LK3tUSPNUVC6ESEDEojr1G+CPs/JzJQgvGcYq0VtjjBB5mP/Hs2Bpx7uaKiO+DbahgkOJggDBAKRpg5s0iHe1dWEX7iAoqwRsmpey45VyZc+M0NZTglL89Wldp3iMRp8QhhnHv/gjltsBjGwdidompT6u8wF/5zB+ddt1d1wohM8V8MbPTTPC2SceX4DNG8kzf2bhoZcXusFgsx/R8GguHuQWgCsXRorZZVaaniGUaHbYK7dKOj5ritElR3AUPgHHo1G7TT7F5ebujs1cut3mvNEHMwB9hkkmeCUVGV/EUUVAEMmBG7FRXkz4jzH/4xDBk18JrZir0uujambrMTVBBq+1ROk4l3rXDIKXfoUOV7yeiMFdgoxMNuz4st5leLCc9afMphCkda7UYrCBPp3nQ1Hg1qrarkqZ+0X7Tb05CZTJzLwcyp6tkp+N1Ufdymt2k3TkKOmLzCP7JOVo5M63FIuiazLDtBnskurR55XSCDCIGbKkUqUtLFXlbBf11Y4T2zhkdmTDSLkoDvtiHa2Aekz3VKfWrFWSwqWc3uQIFm8Yal5iTEM7anGFqq7isKVv3BDYzhwG1zahiGB/6vuK9MwXe9ukOxQxsaC06WNBzOZ7rtB571dZn1N+qbcjCLliziJ9Q7nNmTUucmUSWtpjORJx2k9qvJLvjM60oxOj36FBFuczRzPDR1p+i1efx/zM3/ZBXm/91nax/7328jf9Bgef8747if/13hj7zv49xfVr87+pPOj4dznfdz03eNfN39ZcnHyDzd3QkjnzaTlgmM6Q1/h3LtYm7Lkn4twy8nysTSdo13Am/jlbRuaKAzJzRmUMf7U5ilZGFoLZaIOh64n59olAs7YjGvDzZEFvqlzPRY8I05bAExAq8jsbRr568MdBGPVSQhzME66JhcZig9S+W0xYT70jdKDHhmaUVSqXr+NhQ92qNpZEoSSbBlKjV4E15VaG9mtJZGiC0Z3v8CyliEFAHaaTzg6AkCwoAxvLRb9DyRfEs0iFwrAC16TvHgFRtDBO7YbIofEHCKaFd2rjN07E6lTAANbiS7eIzXXI1DuOJ6QiMpxAkoHWIM1R8Pg8kpLPmd37a1Nki53NCjD6Agc9/xYSxgopE/ddhXc6qdZv0HKz5AnxqjtJuz5c5W0RpI+4kaB5tZNKANbmdliEYeMUpztukM6w7bj1SokQ1IH/CY7bmKWBV1wOVVi3KZysBicy0VL6sN9OAdfR7QJePUGckJMO0gw7gZcyEWFZCSNBiNd5JRBrrVXBuuIoxQ7iPOJAvwFZmU5Li8TW1xqk4zqZA8W26bxJjIjcq4QWFtMpLdEbxKjEGyxCrUVJTqixihHX4q8zFyC3a5iAwGIsLCLw2Q5BLHbUkAoAO0E1jm3xO3WNu63mP2FyS6Wqn0EguiA03sY4NX6uZVTnagwunyooVEUopnRKYbR8djWCOacuLerNynQuoKNLJ6uArkXW8qVKOBBhzNWIhL6u07wAXrlbV9sQp7TLEo0bmhaImCULbyonoRK+yPGf7SQtqy6OzcUOaxgzOzylaM0f4tFEHGyF/Vec96eRDIsc/8TQ8xFrfyGmUgcwQgXKVBqOhlwrwIjO1DRwbKdKhZXV0WSyl5cELcwfjYnTquCttc22+JNQeOtLzJCT+peAT32E/vxLEzBc5dQM208lgi8MNPTTd2crgE5CkNUWqWo2YOoM6zUknSNQxqTnRYfCzsChlSF+KNl0411hbNNApJ/1VLpTYkreJRyrhpfLQ6bxcqnBHfGJWnLnwadMs2iFRJwSoGoVWlYPi30XyUz42QFw/R1n7a7gHzbfytoqzLpWxTHasok7QnujeJGmNliW3WmTcKjq4WXcqdWeebyBHWKAAQTtNsQ1DrUsqEp5wCpiGBQEwOxY32MAYnLFcOo+Nucp5XFiEgVeV9p/zMPiAskw1IZVwI6hePuD5mZx8vv60ri6s/MH6eAv/w7dz/jc8SP//R//g8OBn/vcxrrsOhALLL4gKvb1PrE9sjruWv3ww/GDAZv1KlYFnoWRgcKCv/7ykd2rygRPFQw+GhgbNYsfTcRuKxsbG7oze4SIKTSj6zejA/X7bV1/89xdf/K3lF8v9yZ96p+y/s088vIt7BzhQL4q+suCx4p6/WHp/tN3/3u7sddp+clJVW6917DvY6a4FbvNXqiaFKzXqx1bHQ/vEXUsfdUlh9qFj8unE2F3LD1bHX5si/Q09G50cn3S0iyGDKnwAltr7wPrYPv7zXUvPt5MTD512y7ff9HxJX546Rm2Wf0ak/dbmsD8wi3876Zw0C775l39t17U//vbpBO7+yTaJ4Vi/tExRjU4PJAMGP/zkJyoCd7WBXNofPiKJbv7doCq0ORGRexG/R5Vmbvb12x4rnd0klmrK+hMz6LuW4b4+bux/2rmW3LZhIHoVAt3UAaJI1CefVa+iWEIt1JYEW2kCFFl31WXP0VMVvUZnhhTLnxw5uwLzAgQII868+VNa0Ngv6qdpwJWxbhoScSvHFyHv4Nd9hQ+jrPkyCpJH/q333WfYv4WX9fZo7YegTNNweBB5oTSZWKnlDOSehn3XaJdi/Deekl0WxshySK5toKVn7RDoEVF/5AX6Q5PGAdpPZtVRmpyeHh21GfohDbRnudLuJwYl9ybKQcoYB2kiRZdvOLrReaC7KN7SZRMrkzKSKTJJS6UGL9QgLfYmOW9ydGAJxm3JlSl+tLOLo01XFhAdk3myIqvlO2XtpJs28FNZmaINvr8geVKTJkZDTTqiXYHC27TbAWZBNwCDfujbs4bA1OhB2xGkkwD8s1N79R5SBLly8mk87Iav7ZH6oiX8OhJF7HsJfl8KvJOloXvi+XA+v7NqdpO6DiKs3pUJvNjoQPbNFYyGGeL3j59/fn23V65uQL/5AEcU1iVQmMyyspuk19FeHTV+q4p7dc7odUlXqhLz3FD5qnVMLUeL+QEx2uvIKclRqn6gPbjNJqWyy6UiacpR9yCcBtKpyH2LY1x67jQ9Qwf7g9zKW5mtmWYykeVsHpCj95RvoulO476GCfu4H7ZfLPIJfboMWtmbzTJMXN2YvUCrCP5zZoIHBMujRaUnA1Kq9X9BjCHc9WSe4n0py8U2EtLXZacomI6w0APUy5sV+etpGCENCyfsahHHvxVwWlssn/h5YF3Jm3azaJymbWd0Vlj+T9DC8+43GQ2jex4JyrLQKj+LvVWbe7bM/S5awgUZ9OnQNl0tPlrHslJCxm10z8ITqqMHGYOlQugjnVWheErDvXRo0w85xyinCyHdyOkEh5x/NilUtwBxbq9z5KVK5yu/9zMYDAaDwWAwGAwGg8FgMBgMBoPBYDAYDAaDwWAwGAzGf4O/2YZ1EgB4AAA='
 
-RED='\033[31m'; GRN='\033[32m'; CYN='\033[36m'; YLW='\033[33m'; NC='\033[0m'
+RED='\033[31m'; GRN='\033[32m'; CYN='\033[36m'; YLW='\033[33m'; DIM='\033[2m'; NC='\033[0m'
 ok()  { printf "${GRN}[OK]${NC} %s\n" "$1"; }
 info(){ printf "${CYN}[INFO]${NC} %s\n" "$1"; }
 warn(){ printf "${YLW}[警告]${NC} %s\n" "$1"; }
@@ -233,32 +250,127 @@ ask_protocols() {
     if [ -z "$_v" ]; then
         if has_tty; then
             printf '\n请选择要安装的协议:\n'
-            printf '  1) 仅 vless-reality\n'
-            printf '  2) 仅 hysteria2\n'
-            printf '  3) 两个都装\n'
-            printf '请选择 [1/2/3, 回车默认 3]: '
+            printf "  ${CYN}1${NC}) 仅 vless-reality\n"
+            printf "  ${CYN}2${NC}) 仅 hysteria2\n"
+            printf "  ${CYN}3${NC}) vless-reality + hysteria2\n"
+            printf "  ${CYN}4${NC}) 仅 Cloudflare CDN ${DIM}(vless + ws + tls,走 443/2053 等 CF 端口)${NC}\n"
+            printf "  ${CYN}5${NC}) 全部三个 ${DIM}(reality + hy2 + CF CDN)${NC}\n"
+            printf '请选择 [1-5, 回车默认 3]: '
             _v="$(tty_read)" || _v=""
             [ -z "$_v" ] && _v="3"
         else
             _v="3"
-            warn "非交互环境,默认安装全部协议(可用 PROTOCOLS=vless|hy2|vless,hy2 指定)"
+            warn "非交互环境,默认安装全部协议(可用 PROTOCOLS=vless|hy2|cf|vless,hy2,cf 指定)"
         fi
     fi
     case "$_v" in
         1|vless|VLESS|reality|REALITY) _v="vless" ;;
         2|hy2|HY2|hysteria2|HYSTERIA2) _v="hy2" ;;
-        3|both|all|"")                  _v="vless,hy2" ;;
+        3|both|"")                      _v="vless,hy2" ;;
+        4|cf|CF|cdn|CDN|cloudflare)     _v="cf" ;;
+        5|all|all3|ALL|"vless,hy2,cf")  _v="vless,hy2,cf" ;;
     esac
-    ENABLE_VLESS=0; ENABLE_HY2=0
+    ENABLE_VLESS=0; ENABLE_HY2=0; ENABLE_CF=0
     case ",$_v," in *,vless,*) ENABLE_VLESS=1 ;; esac
     case ",$_v," in *,hy2,*)   ENABLE_HY2=1   ;; esac
-    if [ "$ENABLE_VLESS" = "0" ] && [ "$ENABLE_HY2" = "0" ]; then
-        die "协议选择无效: $_v (可用: vless / hy2 / vless,hy2)"
+    case ",$_v," in *,cf,*)    ENABLE_CF=1    ;; esac
+    if [ "$ENABLE_VLESS" = "0" ] && [ "$ENABLE_HY2" = "0" ] && [ "$ENABLE_CF" = "0" ]; then
+        die "协议选择无效: $_v (可用: vless / hy2 / cf / vless,hy2 / vless,hy2,cf)"
     fi
     _names=""
     [ "$ENABLE_VLESS" = "1" ] && _names="vless-reality"
     [ "$ENABLE_HY2" = "1" ]   && _names="${_names:+$_names + }hysteria2"
+    [ "$ENABLE_CF" = "1" ]    && _names="${_names:+$_names + }vless-ws(CF CDN)"
     ok "将安装: $_names"
+}
+
+# ---------- Cloudflare CDN 参数 ----------
+# 优选入口候选(方案 A):两个企业级段 + 三个免费段 + 手动输入。
+# 104.18 / 172.64.145 是企业级 anycast 段,国内三网实测优于免费段;手动项留给 CloudflareST 自测 IP。
+CF_OPT_MENU="www.visa.com.hk|104.18.21.*   ★ 企业级 · 三网最优
+www.shopify.com|172.64.145.*  企业级 · 独立段
+www.udacity.com|172.64.145.*  企业级 · 同段备选
+time.is|104.26.*      免费段 · 国内常用
+www.digitalocean.com|104.19.*      免费段 · 另一方向"
+
+check_cf_path() {  # $1=path  合法返回 0
+    case "$1" in
+        '')                     warn "WS 路径不能为空"; return 1 ;;
+        /*)                     ;;
+        *)                      warn "WS 路径必须以 / 开头,收到: $1"; return 1 ;;
+        *[!A-Za-z0-9/_.-]*)     warn "WS 路径只能含字母/数字/斜杠/下划线/点/连字符,收到: $1"; return 1 ;;
+    esac
+    return 0
+}
+
+check_cf_port() {  # $1=端口  在 CF 支持列表内返回 0
+    for _p in $CF_PORT_LIST; do
+        [ "$1" = "$_p" ] && return 0
+    done
+    warn "CF 只代理这几个 HTTPS 端口: $CF_PORT_LIST(收到 $1)"
+    return 1
+}
+
+ask_cf_config() {
+    info "CF CDN 需要:一个已橙云的域名 + 回源端口。CF 只认 $CF_PORT_LIST 这 6 个端口。"
+    ask_text CF_DOMAIN "$(printf 'CF 回源域名(必须已橙云,如 syd1.example.eu.org): ')" ""
+    [ -n "$CF_DOMAIN" ] || die "CF 模式必须指定回源域名(CF_DOMAIN)"
+    check_sni "$CF_DOMAIN" || die "CF 回源域名非法: $CF_DOMAIN"
+
+    # 端口:回车默认 2053
+    printf 'CF 回源端口 [回车默认 2053,可选 %s]: ' "$CF_PORT_LIST"
+    _p="$(tty_read)" || _p=""
+    [ -n "$_p" ] || _p="${CF_PORT:-2053}"
+    while :; do
+        check_cf_port "$_p" || { printf '重新输入端口: '; _p="$(tty_read)" || _p="2053"; continue; }
+        if port_busy "$_p"; then
+            warn "端口 $_p 已被占用(可能是 reality / nginx),换一个"
+            printf '重新输入端口: '
+            _p="$(tty_read)" || die "非交互环境请用 CF_PORT=端口 指定"
+            continue
+        fi
+        break
+    done
+    CF_PORT="$_p"
+
+    # WS 路径:回车默认 /vless-ws
+    ask_text CF_PATH "$(printf 'WS 路径(回车默认 /vless-ws): ')" "/vless-ws"
+    check_cf_path "$CF_PATH" || die "WS 路径非法: $CF_PATH"
+
+    # 优选入口
+    printf "\n请选择 Cloudflare 优选入口 ${DIM}(客户端实际连接的地址,装完可随时 sb -e 换)${NC}:\n"
+    _i=0
+    printf '%s\n' "$CF_OPT_MENU" | while IFS='|' read -r _h _d; do
+        _i=$((_i + 1))
+        printf "  ${CYN}[%s]${NC} %-22s %s\n" "$_i" "$_h" "$_d"
+    done
+    # ★ 这一行不能用 %-22s 对齐:"手动输入" 是 4 个汉字 = 8 列宽但 12 字节,
+    #   printf 按字节补空格,中文项会往左偏。手写空格才对齐。
+    printf "  ${CYN}[6]${NC} 手动输入               %s\n" "自定义优选域名 / 优选 IP(支持 CloudflareST 自测结果)"
+    printf '请选择 [1-6, 回车默认 1]: '
+    _sel="$(tty_read)" || _sel=""
+    [ -n "$_sel" ] || _sel="1"
+    case "$_sel" in
+        1) CF_OPT_HOST="www.visa.com.hk" ;;
+        2) CF_OPT_HOST="www.shopify.com" ;;
+        3) CF_OPT_HOST="www.udacity.com" ;;
+        4) CF_OPT_HOST="time.is" ;;
+        5) CF_OPT_HOST="www.digitalocean.com" ;;
+        6)
+            printf '输入自定义优选域名或 IP(如 104.18.21.55): '
+            _h="$(tty_read)" || _h=""
+            [ -n "$_h" ] || die "未输入优选入口"
+            check_sni "$_h" || die "优选入口非法: $_h"
+            CF_OPT_HOST="$_h"
+            ;;
+        *) warn "无效选择 $_sel,已用默认 www.visa.com.hk"; CF_OPT_HOST="www.visa.com.hk" ;;
+    esac
+    ok "CF CDN: $CF_DOMAIN:$CF_PORT$CF_PATH  经 $CF_OPT_HOST 加速"
+    if [ "$CF_PORT" != "443" ]; then
+        warn "回源端口是 $CF_PORT(非 443),CF 默认回源到 443,必须加一条 Origin Rule:"
+        warn "  CF 面板 → Rules → Origin Rules → 主机名 $CF_DOMAIN 时 Destination Port = $CF_PORT"
+        warn "  另:SSL/TLS 模式须为 Full(自签证书),strict 会报 526"
+    fi
 }
 
 # ---------- sing-box 安装 ----------
@@ -313,6 +425,7 @@ save_params() {
     cat > "$PARAMS" <<EOF
 ENABLE_VLESS=$ENABLE_VLESS
 ENABLE_HY2=$ENABLE_HY2
+ENABLE_CF=${ENABLE_CF:-0}
 VLESS_PORT=$VLESS_PORT
 HY2_PORT=$HY2_PORT
 SNI=$(_sq "$SNI")
@@ -328,6 +441,10 @@ DOMAIN=$(_sq "${DOMAIN:-}")
 ACME_EMAIL=$(_sq "${ACME_EMAIL:-}")
 FALLBACK_PORT=$(_sq "${FALLBACK_PORT:-8001}")
 CERT_DIR=$(_sq "${CERT_DIR:-}")
+CF_DOMAIN=$(_sq "${CF_DOMAIN:-}")
+CF_PORT=$(_sq "${CF_PORT:-2053}")
+CF_PATH=$(_sq "${CF_PATH:-/vless-ws}")
+CF_OPT_HOST=$(_sq "${CF_OPT_HOST:-www.visa.com.hk}")
 EOF
     chmod 600 "$PARAMS"
 }
@@ -357,6 +474,12 @@ load_params() {
     : "${ACME_EMAIL:=}"
     : "${FALLBACK_PORT:=8001}"
     : "${CERT_DIR:=}"
+    # 兼容 v1.3 及更早(无 CF 字段):默认关闭
+    : "${ENABLE_CF:=0}"
+    : "${CF_DOMAIN:=}"
+    : "${CF_PORT:=2053}"
+    : "${CF_PATH:=/vless-ws}"
+    : "${CF_OPT_HOST:=www.visa.com.hk}"
     # own 模式必须自洽:没有域名/证书目录就当参数残缺,直接拦住
     if [ "$TLS_MODE" = "own" ]; then
         [ -n "$DOMAIN" ] || die "TLS_MODE=own 但 DOMAIN 为空,请重新执行: sb domain"
@@ -368,6 +491,11 @@ load_params() {
     fi
     if [ "$ENABLE_HY2" = "1" ] && [ -z "${HY2_PORT:-}" ]; then
         die "参数异常: ENABLE_HY2=1 但 HY2_PORT 为空,请重新安装"
+    fi
+    # CF 启用但域名/端口残缺 => 生成不出证书与 inbound
+    if [ "$ENABLE_CF" = "1" ]; then
+        [ -n "$CF_DOMAIN" ] || die "参数异常: ENABLE_CF=1 但 CF_DOMAIN 为空,请执行: sb -e CF_DOMAIN=你的域名"
+        [ -n "$CF_PORT" ]   || die "参数异常: ENABLE_CF=1 但 CF_PORT 为空,请执行: sb -e CF_PORT=2053"
     fi
 }
 
@@ -412,6 +540,24 @@ gen_cert() {
         || die "证书生成失败"
     chmod 600 "$CONF_DIR/hy2.key" 2>/dev/null || true
     ok "hy2 自签证书生成 ($SNI, 10年)"
+}
+
+# ---------- CF CDN 证书(自签) ----------
+# 这一段只用于「CF 边缘 → 本机源站」,客户端看到的是 Cloudflare 自己的证书,
+# 所以自签完全够用(CF SSL 模式设 Full 即可;设 Full(strict) 会 526)。
+# 用 ECDSA P-256 而不是 RSA2048:握手包小一半,WS 首包更快。
+gen_cf_cert() {
+    [ -n "${CF_DOMAIN:-}" ] || die "CF 模式需要回源域名(CF_DOMAIN),先执行: sb -e CF_DOMAIN=你的域名"
+    mkdir -p "$CONF_DIR"
+    chmod 700 "$CONF_DIR" 2>/dev/null || true
+    openssl ecparam -genkey -name prime256v1 -out "$CF_KEY" 2>/dev/null \
+        || die "CF 证书私钥生成失败(openssl 版本过老?)"
+    openssl req -new -x509 -key "$CF_KEY" -out "$CF_CRT" \
+        -days 3650 -subj "/CN=$CF_DOMAIN" \
+        -addext "subjectAltName=DNS:$CF_DOMAIN" 2>/dev/null \
+        || die "CF 自签证书生成失败"
+    chmod 600 "$CF_KEY" 2>/dev/null || true
+    ok "CF 自签证书生成 ($CF_DOMAIN, ECDSA P-256, 10年)"
 }
 
 # ---------- 配置生成(协议块模块化,新协议加一个 gen_inbound_xxx 再挂进 write_config) ----------
@@ -462,6 +608,33 @@ gen_inbound_hy2() {
 EOF
 }
 
+gen_inbound_cf() {
+    cat <<EOF
+    {
+      "type": "vless",
+      "tag": "vless-ws-in",
+      "listen": "::",
+      "listen_port": $CF_PORT,
+      "users": [
+        { "uuid": "$UUID" }
+      ],
+      "transport": {
+        "type": "ws",
+        "path": "$CF_PATH",
+        "max_early_data": 2048,
+        "early_data_header_name": "Sec-WebSocket-Protocol"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "$CF_DOMAIN",
+        "alpn": [ "http/1.1" ],
+        "certificate_path": "$CF_CRT",
+        "key_path": "$CF_KEY"
+      }
+    }
+EOF
+}
+
 write_config() {
     mkdir -p "$CONF_DIR"
     _blocks=""
@@ -474,6 +647,14 @@ write_config() {
 $(gen_inbound_hy2)"
         else
             _blocks="$(gen_inbound_hy2)"
+        fi
+    fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        if [ -n "$_blocks" ]; then
+            _blocks="$_blocks,
+$(gen_inbound_cf)"
+        else
+            _blocks="$(gen_inbound_cf)"
         fi
     fi
     [ -n "$_blocks" ] || die "没有启用任何协议,拒绝生成空配置"
@@ -496,6 +677,7 @@ svc_install() {
     _desc="sb-onekey node"
     [ "${ENABLE_VLESS:-1}" = "1" ] && _desc="$_desc vless-reality"
     [ "${ENABLE_HY2:-1}" = "1" ]   && _desc="$_desc hysteria2"
+    [ "${ENABLE_CF:-0}" = "1" ]    && _desc="$_desc vless-ws(cf)"
     cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=$_desc
@@ -627,6 +809,14 @@ preflight() {  # 返回 0=可以继续
             _pf=1
         fi
     fi
+    # CF CDN:端口必须在自己手上,否则 vless-ws 绑不上
+    if [ "${ENABLE_CF:-0}" = "1" ] && [ -n "${CF_PORT:-}" ]; then
+        _own="$(port_owner "$CF_PORT" 2>/dev/null)"
+        case "$_own" in
+            ''|*:sb-onekey) ;;
+            *) warn "CF 端口 $CF_PORT 已被占用: $_own —— vless-ws 绑不上"; _pf=1 ;;
+        esac
+    fi
     _free="$(df -Pk / 2>/dev/null | awk 'NR==2{print int($4/1024)}')"
     if [ -n "$_free" ] && [ "$_free" -lt 50 ]; then
         warn "根分区只剩 ${_free}M,装 nginx + acme.sh 可能不够(需要约 15M)"
@@ -667,7 +857,8 @@ show_banner() {
         printf "   协议: "
         _any=""
         if [ "$ENABLE_VLESS" = "1" ]; then printf 'vless-reality'; _any=1; fi
-        if [ "$ENABLE_HY2" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'hysteria2'; fi
+        if [ "$ENABLE_HY2" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'hysteria2'; _any=1; fi
+        if [ "${ENABLE_CF:-0}" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'vless-ws'; fi
         printf "\n 端口: "
         _any=""
         if [ "$ENABLE_VLESS" = "1" ]; then
@@ -675,7 +866,11 @@ show_banner() {
         fi
         if [ "$ENABLE_HY2" = "1" ]; then
             [ -n "$_any" ] && printf '  '
-            printf '%s/UDP(%s)' "$HY2_PORT" "$(port_state "$HY2_PORT" udp)"
+            printf '%s/UDP(%s)' "$HY2_PORT" "$(port_state "$HY2_PORT" udp)"; _any=1
+        fi
+        if [ "${ENABLE_CF:-0}" = "1" ]; then
+            [ -n "$_any" ] && printf '  '
+            printf '%s/TCP(%s)' "$CF_PORT" "$(port_state "$CF_PORT" tcp)"
         fi
         printf "\n"
     else
@@ -755,6 +950,15 @@ show_links() {
             echo "hysteria2://${HY2_PASS}@${_ip}:${HY2_PORT}?sni=${SNI}&insecure=1&pinSHA256=${_fp}#${_n2}"
             echo ""
         fi
+    fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        # 链接里的地址是优选入口(CF 边缘),端口是 CF 侧端口,sni/host 都是回源域名。
+        # 客户端连到的是 Cloudflare 的真证书,所以不需要 insecure / allowInsecure。
+        _p="$(printf '%s' "$CF_PATH" | sed 's#/#%2F#g')"
+        _n3="$(urlencode "${NODE_NAME} CF")"
+        echo "vless://${UUID}@${CF_OPT_HOST}:${CF_PORT}?encryption=none&security=tls&sni=${CF_DOMAIN}&fp=chrome&alpn=http%2F1.1&type=ws&host=${CF_DOMAIN}&path=${_p}#${_n3}"
+        echo ""
+        info "CF 优选入口: ${CF_OPT_HOST}  (换入口只改 @ 后面那段,其余不动)"
     fi
     printf "${CYN}==============================${NC}\n"
 }
@@ -1242,8 +1446,35 @@ do_doctor() {
         if port_listen "$HY2_PORT" udp; then _ck "hy2 $HY2_PORT" 1 "UDP 监听中"
         else _ck "hy2 $HY2_PORT" 0 "UDP 未监听"; fi
     fi
+    # 2.5 CF CDN:端口 / 证书 / 回源
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        if port_listen "$CF_PORT" tcp; then
+            _o="$(port_owner "$CF_PORT" 2>/dev/null)"
+            case "$_o" in
+                *sb-onekey*|'') _ck "cf-ws $CF_PORT" 1 "监听中${_o:+ ($_o)}" ;;
+                *)              _ck "cf-ws $CF_PORT" 0 "被别的进程占用: $_o" ;;
+            esac
+        else
+            _ck "cf-ws $CF_PORT" 0 "TCP 未监听"
+        fi
+        if [ -f "$CF_CRT" ] && [ -f "$CF_KEY" ]; then
+            _cn="$(openssl x509 -in "$CF_CRT" -noout -subject 2>/dev/null | sed 's/.*CN *= *//')"
+            if [ "$_cn" = "$CF_DOMAIN" ]; then _ck cf证书 1 "自签 CN=$_cn(CF SSL 模式需为 Full)"
+            else _ck cf证书 0 "CN=$_cn 与域名 $CF_DOMAIN 不一致,执行: sb -e CF_DOMAIN=$CF_DOMAIN"; fi
+        else
+            _ck cf证书 0 "缺失: $CF_CRT"
+        fi
+        # 经 CF 边缘回源:52x = CF 连不上源站(多半是 Origin Rule 端口没设)
+        _code="$(curl -s -o /dev/null -w '%{http_code}' -k --max-time 12 "https://$CF_DOMAIN:$CF_PORT/" 2>/dev/null)"
+        case "$_code" in
+            52*) _ck "CF回源" 0 "CF 报 $_code —— 检查 Origin Rule 的 Destination Port 是否为 $CF_PORT" ;;
+            000) _ck "CF回源" 0 "无响应 —— 域名没解析/没橙云/端口被墙" ;;
+            *)   _ck "CF回源" 1 "经 $CF_DOMAIN:$CF_PORT 返回 $_code" ;;
+        esac
+    fi
 
-    # 3 handshake 指向是否与模式一致
+    # 3 handshake 指向是否与模式一致(只有 reality 才有 handshake)
+    if [ "$ENABLE_VLESS" = "1" ]; then
     _hs="$(grep '"handshake"' "$CONF_DIR/config.json" 2>/dev/null | head -1 | sed 's/^[[:space:]]*//')"
     if [ "$TLS_MODE" = "own" ]; then
         case "$_hs" in
@@ -1255,6 +1486,7 @@ do_doctor() {
             *127.0.0.1*) _ck handshake 0 "steal 模式却指向本机,Reality 会失败" ;;
             *)           _ck handshake 1 "$_hs" ;;
         esac
+    fi
     fi
 
     # 4 hy2 证书
@@ -1321,8 +1553,18 @@ do_install() {
     if [ "$ENABLE_HY2" = "1" ]; then
         ask_port HY2_PORT   "$(printf 'hysteria2 端口   (必填,1-65535): ')"
     fi
+    # CF 要问域名/端口/路径/优选入口,内部自带端口占用检查
+    if [ "$ENABLE_CF" = "1" ]; then
+        ask_cf_config
+    fi
     if [ "$ENABLE_VLESS" = "1" ] && [ "$ENABLE_HY2" = "1" ]; then
         [ "$VLESS_PORT" != "$HY2_PORT" ] || die "两个端口不能相同"
+    fi
+    if [ "$ENABLE_CF" = "1" ] && [ "$ENABLE_VLESS" = "1" ] && [ "$CF_PORT" = "$VLESS_PORT" ]; then
+        die "CF 端口不能与 vless-reality 端口相同"
+    fi
+    if [ "$ENABLE_CF" = "1" ] && [ "$ENABLE_HY2" = "1" ] && [ "$CF_PORT" = "$HY2_PORT" ]; then
+        die "CF 端口不能与 hysteria2 端口相同"
     fi
     if [ "$ENABLE_VLESS" = "1" ] && port_busy "$VLESS_PORT"; then
         die "TCP 端口 $VLESS_PORT 已被占用(可能是已有节点),换一个"
@@ -1331,19 +1573,27 @@ do_install() {
         die "UDP 端口 $HY2_PORT 已被占用(可能是已有节点),换一个"
     fi
 
-    ask_text SNI       "$(printf 'SNI 域名(回车默认 www.broadcom.com): ')" "www.broadcom.com"
-    check_sni "$SNI" || die "SNI 非法,已中止(换一个域名重试)"
-    ask_text NODE_NAME "$(printf '节点名称(回车默认用主机名: '$(hostname)') : ')" "$(hostname)"
-    info "预检 SNI: https://$SNI"
-    if ! curl -fsI --max-time 8 "https://$SNI" >/dev/null 2>&1; then
-        warn "域名 $SNI 预检不通(reality 握手可能失败),建议 Ctrl+C 换一个"
+    if [ "$ENABLE_VLESS" = "1" ] || [ "$ENABLE_HY2" = "1" ]; then
+        ask_text SNI       "$(printf 'SNI 域名(回车默认 www.broadcom.com): ')" "www.broadcom.com"
+        check_sni "$SNI" || die "SNI 非法,已中止(换一个域名重试)"
+        info "预检 SNI: https://$SNI"
+        if ! curl -fsI --max-time 8 "https://$SNI" >/dev/null 2>&1; then
+            warn "域名 $SNI 预检不通(reality 握手可能失败),建议 Ctrl+C 换一个"
+        else
+            ok "域名可达"
+        fi
     else
-        ok "域名可达"
+        # 只装 CF CDN:SNI 用不到,填回源域名占位,免得 params.env 里空着
+        SNI="$CF_DOMAIN"
     fi
+    ask_text NODE_NAME "$(printf '节点名称(回车默认用主机名: '$(hostname)') : ')" "$(hostname)"
 
     gen_params
     if [ "$ENABLE_HY2" = "1" ]; then
         gen_cert
+    fi
+    if [ "$ENABLE_CF" = "1" ]; then
+        gen_cf_cert
     fi
     write_config
     # 全部校验通过才落盘:失败时 params.env 不落地,可直接重跑 sb -i 重来
@@ -1356,6 +1606,7 @@ do_install() {
     _fw=""
     [ "$ENABLE_VLESS" = "1" ] && _fw="TCP $VLESS_PORT"
     [ "$ENABLE_HY2" = "1" ]   && _fw="${_fw:+$_fw + }UDP $HY2_PORT"
+    [ "$ENABLE_CF" = "1" ]    && _fw="${_fw:+$_fw + }TCP $CF_PORT"
     warn "记得在云厂商安全组/防火墙放行: $_fw"
     show_links
     printf "\n  ${GRN}装好了${NC} —— 以后直接敲 ${CYN}sb${NC} 出菜单,${CYN}sb -h${NC} 看快捷参数\n"
@@ -1386,11 +1637,16 @@ do_info() {
     printf '  服务器 IP : %s\n' "$_ip"
     printf '  节点名称  : %s\n' "$NODE_NAME"
     printf '  SNI       : %s\n' "$SNI"
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        printf '  CF 域名   : %s  (回源 %s/TCP, WS 路径 %s)\n' "$CF_DOMAIN" "$CF_PORT" "$CF_PATH"
+        printf '  CF 优选   : %s\n' "$CF_OPT_HOST"
+    fi
     printf '  配置文件  : %s\n' "$CONF_DIR/config.json"
     printf '\n  已装协议  : '
     _any=""
     if [ "$ENABLE_VLESS" = "1" ]; then printf 'vless-reality'; _any=1; fi
     if [ "$ENABLE_HY2" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'hysteria2'; _any=1; fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'vless-ws(CF CDN)'; _any=1; fi
     [ -n "$_any" ] || printf "${RED}无(配置异常,执行 sb -p 启用协议)${NC}"
     printf '\n'
     if [ "$ENABLE_VLESS" = "1" ]; then
@@ -1398,6 +1654,9 @@ do_info() {
     fi
     if [ "$ENABLE_HY2" = "1" ]; then
         printf '    hy2     : 端口 %s/UDP  %s\n' "$HY2_PORT" "$(port_state "$HY2_PORT" udp)"
+    fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        printf '    cf-ws   : 端口 %s/TCP  %s\n' "$CF_PORT" "$(port_state "$CF_PORT" tcp)"
     fi
     printf "${CYN}==============================${NC}\n"
     show_links
@@ -1409,12 +1668,18 @@ show_current() {
     printf "\n${CYN}========== 当前配置 ==========${NC}\n"
     printf '  协议      : '
     [ "${ENABLE_VLESS:-1}" = "1" ] && printf 'vless-reality '
-    [ "${ENABLE_HY2:-1}" = "1" ]   && printf 'hysteria2'
+    [ "${ENABLE_HY2:-1}" = "1" ]   && printf 'hysteria2 '
+    [ "${ENABLE_CF:-0}" = "1" ]    && printf 'vless-ws(CF)'
     printf '\n'
     printf '  节点名称  : %s\n' "$NODE_NAME"
     printf '  SNI       : %s\n' "$SNI"
     [ "${ENABLE_VLESS:-1}" = "1" ] && printf '  vless 端口: %s\n' "$VLESS_PORT"
     [ "${ENABLE_HY2:-1}" = "1" ]   && printf '  hy2 端口  : %s\n' "$HY2_PORT"
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        printf '  CF 域名   : %s\n' "${CF_DOMAIN:-未设置}"
+        printf '  CF 端口   : %s   WS 路径: %s\n' "${CF_PORT:-未设置}" "${CF_PATH:-未设置}"
+        printf '  CF 优选   : %s\n' "${CF_OPT_HOST:-未设置}"
+    fi
     printf "${CYN}==============================${NC}\n"
 }
 
@@ -1425,6 +1690,13 @@ apply_edit() {  # $1=是否重签证书(1/0)
     if [ "${ENABLE_HY2:-1}" = "1" ]; then
         if [ "${1:-0}" = "1" ] || [ ! -f "$(hy2_crt)" ] || [ ! -f "$(hy2_key)" ]; then
             gen_cert
+        fi
+    fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        # CF 证书只跟 CF_DOMAIN 绑定:域名变了才重签,缺文件也补签
+        _cn="$(openssl x509 -in "$CF_CRT" -noout -subject 2>/dev/null | sed 's/.*CN *= *//')"
+        if [ "${1:-0}" = "1" ] || [ ! -f "$CF_CRT" ] || [ ! -f "$CF_KEY" ] || [ "$_cn" != "$CF_DOMAIN" ]; then
+            gen_cf_cert
         fi
     fi
     write_config
@@ -1460,31 +1732,39 @@ toggle_protocols() {
     else _vs="${RED}已停用${NC}"; fi
     if [ "$ENABLE_HY2" = "1" ]; then _hs="${GRN}启用中${NC} ($HY2_PORT/UDP)"
     else _hs="${RED}已停用${NC}"; fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then _cs="${GRN}启用中${NC} ($CF_PORT/TCP 经 ${CF_DOMAIN})"
+    else _cs="${RED}已停用${NC}"; fi
     if [ "$ENABLE_VLESS" = "1" ]; then _a1="停用 vless-reality  (释放 $VLESS_PORT/TCP)"
     else _a1="启用 vless-reality  (端口 ${VLESS_PORT:-未记录}/TCP)"; fi
     if [ "$ENABLE_HY2" = "1" ]; then _a2="停用 hysteria2      (释放 $HY2_PORT/UDP)"
     else _a2="启用 hysteria2      (端口 ${HY2_PORT:-未记录}/UDP)"; fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then _a3="停用 CF CDN (vless-ws)  (释放 $CF_PORT/TCP)"
+    else _a3="启用 CF CDN (vless-ws)  (端口 ${CF_PORT:-未记录}/TCP)"; fi
 
     printf '\n当前状态:\n'
     printf '  vless-reality : %b\n' "$_vs"
     printf '  hysteria2     : %b\n' "$_hs"
+    printf '  CF CDN (ws)   : %b\n' "$_cs"
     printf '\n不会重置 UUID / 密码 / 证书,已有链接继续有效。\n'
     printf '\n请选择:\n'
-    printf '  1) %s\n' "$_a1"
-    printf '  2) %s\n' "$_a2"
-    printf '  0) 取消\n'
+    printf "  ${CYN}1${NC}) %s\n" "$_a1"
+    printf "  ${CYN}2${NC}) %s\n" "$_a2"
+    printf "  ${CYN}3${NC}) %s\n" "$_a3"
+    printf "  ${CYN}0${NC}) 取消\n"
     printf '  （要删整个节点:先按 0 退出本菜单,再在主菜单按 7）\n'
-    printf '请选择 [0-2]: '
+    printf '请选择 [0-3]: '
 
     _v="$(tty_read)" || { warn "取消"; return 0; }
     case "$_v" in
         1) _which=vless ;;
         2) _which=hy2 ;;
+        3) _which=cf ;;
         0|'') warn "已取消"; return 0 ;;
         *) warn "无效选择: $_v,已取消"; return 0 ;;
     esac
 
-    if [ "$_which" = "vless" ]; then
+    case "$_which" in
+    vless)
         if [ "$ENABLE_VLESS" = "1" ]; then
             ENABLE_VLESS=0
             _done="已停用 vless-reality,端口 $VLESS_PORT/TCP 已释放"
@@ -1494,7 +1774,8 @@ toggle_protocols() {
             [ -n "${VLESS_PORT:-}" ] || die "vless 端口为空,无法启用"
             _done="已启用 vless-reality ($VLESS_PORT/TCP)"
         fi
-    else
+        ;;
+    hy2)
         if [ "$ENABLE_HY2" = "1" ]; then
             ENABLE_HY2=0
             _done="已停用 hysteria2,端口 $HY2_PORT/UDP 已释放"
@@ -1504,10 +1785,40 @@ toggle_protocols() {
             [ -n "${HY2_PORT:-}" ] || die "hy2 端口为空,无法启用"
             _done="已启用 hysteria2 ($HY2_PORT/UDP)"
         fi
-    fi
+        ;;
+    cf)
+        if [ "${ENABLE_CF:-0}" = "1" ]; then
+            ENABLE_CF=0
+            _done="已停用 CF CDN,端口 $CF_PORT/TCP 已释放"
+        else
+            # 首次启用必须补域名:没有域名生成不出证书,inbound 也会非法
+            if [ -z "${CF_DOMAIN:-}" ]; then
+                printf 'CF 回源域名(必须已橙云,如 syd1.example.eu.org): '
+                _d="$(tty_read)" || _d=""
+                [ -n "$_d" ] || die "CF 域名不能为空,已取消"
+                check_sni "$_d" || die "CF 域名非法: $_d"
+                CF_DOMAIN="$_d"
+            fi
+            [ -n "${CF_PORT:-}" ] || CF_PORT=2053
+            [ -n "${CF_PATH:-}" ] || CF_PATH=/vless-ws
+            [ -n "${CF_OPT_HOST:-}" ] || CF_OPT_HOST=www.visa.com.hk
+            ENABLE_CF=1
+            _pick_port CF_PORT cf
+            check_cf_port "$CF_PORT" || die "CF 只代理 $CF_PORT_LIST,请改用 sb -e CF_PORT=2053"
+            gen_cf_cert
+            _done="已启用 CF CDN ($CF_DOMAIN:$CF_PORT$CF_PATH 经 $CF_OPT_HOST)"
+        fi
+        ;;
+    esac
 
     if [ "$ENABLE_VLESS" = "1" ] && [ "$ENABLE_HY2" = "1" ] && [ "$VLESS_PORT" = "$HY2_PORT" ]; then
         warn "两个端口不能相同,已取消(配置未改动)"; return 0
+    fi
+    if [ "${ENABLE_CF:-0}" = "1" ]; then
+        { [ "$ENABLE_VLESS" = "1" ] && [ "$CF_PORT" = "$VLESS_PORT" ]; } \
+            && { warn "CF 端口与 vless 端口相同,已取消(配置未改动)"; return 0; }
+        { [ "$ENABLE_HY2" = "1" ] && [ "$CF_PORT" = "$HY2_PORT" ]; } \
+            && { warn "CF 端口与 hy2 端口相同,已取消(配置未改动)"; return 0; }
     fi
     apply_edit 0
     ok "$_done"
@@ -1540,12 +1851,27 @@ do_edit() {
                 SHORT_ID)   SHORT_ID="$_val" ;;
                 ENABLE_VLESS) case "$_val" in 0|1) ENABLE_VLESS="$_val" ;; *) die "ENABLE_VLESS 只能是 0 或 1" ;; esac ;;
                 ENABLE_HY2)   case "$_val" in 0|1) ENABLE_HY2="$_val"   ;; *) die "ENABLE_HY2 只能是 0 或 1" ;; esac ;;
-                *) die "不支持修改: $_k (可用: NODE_NAME SNI VLESS_PORT HY2_PORT UUID HY2_PASS SHORT_ID ENABLE_VLESS ENABLE_HY2)" ;;
+                ENABLE_CF)    case "$_val" in 0|1) ENABLE_CF="$_val"    ;; *) die "ENABLE_CF 只能是 0 或 1" ;; esac ;;
+                CF_DOMAIN)   check_sni "$_val" || die "CF 回源域名非法: $_val"; CF_DOMAIN="$_val" ;;
+                CF_PORT)     check_cf_port "$_val" || die "CF 端口不可用: $_val"; CF_PORT="$_val" ;;
+                CF_PATH)     check_cf_path "$_val" || die "WS 路径非法: $_val"; CF_PATH="$_val" ;;
+                CF_OPT_HOST) check_sni "$_val" || die "优选入口非法: $_val"; CF_OPT_HOST="$_val" ;;
+                *) die "不支持修改: $_k (可用: NODE_NAME SNI VLESS_PORT HY2_PORT UUID HY2_PASS SHORT_ID ENABLE_VLESS ENABLE_HY2 ENABLE_CF CF_DOMAIN CF_PORT CF_PATH CF_OPT_HOST)" ;;
             esac
         done
-        [ "$ENABLE_VLESS" = "1" ] || [ "$ENABLE_HY2" = "1" ] || die "至少保留一个协议"
+        [ "$ENABLE_VLESS" = "1" ] || [ "$ENABLE_HY2" = "1" ] || [ "${ENABLE_CF:-0}" = "1" ] || die "至少保留一个协议"
         if [ "$ENABLE_VLESS" = "1" ] && [ "$ENABLE_HY2" = "1" ] && [ "$VLESS_PORT" = "$HY2_PORT" ]; then
             die "两个端口不能相同"
+        fi
+        if [ "${ENABLE_CF:-0}" = "1" ]; then
+            [ -n "${CF_DOMAIN:-}" ] || die "启用 CF 必须同时给域名: sb -e ENABLE_CF=1 CF_DOMAIN=你的域名"
+            [ -n "${CF_PORT:-}" ]   || die "启用 CF 必须给端口: sb -e CF_PORT=2053"
+            [ -n "${CF_PATH:-}" ]   || CF_PATH=/vless-ws
+            [ -n "${CF_OPT_HOST:-}" ] || CF_OPT_HOST=www.visa.com.hk
+            if { [ "$ENABLE_VLESS" = "1" ] && [ "$CF_PORT" = "$VLESS_PORT" ]; } \
+               || { [ "$ENABLE_HY2" = "1" ] && [ "$CF_PORT" = "$HY2_PORT" ]; }; then
+                die "CF 端口不能与其他协议端口相同"
+            fi
         fi
         apply_edit "$_need_cert"
         return
@@ -1556,16 +1882,20 @@ do_edit() {
     while :; do
         show_current
         printf '\n修改项:\n'
-        printf '  1) 节点名称\n'
-        printf '  2) SNI 域名(会重签 hy2 证书)\n'
-        printf '  3) vless 端口\n'
-        printf '  4) hy2 端口\n'
-        printf '  5) 重置 vless UUID\n'
-        printf '  6) 重置 hy2 密码\n'
-        printf '  7) 重置 reality 密钥对\n'
-        printf '  8) 启用/禁用协议\n'
-        printf '  9) 只看分享链接\n'
-        printf '  0) 退出\n'
+        printf "  ${CYN}1${NC}) 节点名称\n"
+        printf "  ${CYN}2${NC}) SNI 域名(会重签 hy2 证书)\n"
+        printf "  ${CYN}3${NC}) vless 端口\n"
+        printf "  ${CYN}4${NC}) hy2 端口\n"
+        printf "  ${CYN}5${NC}) 重置 vless UUID\n"
+        printf "  ${CYN}6${NC}) 重置 hy2 密码\n"
+        printf "  ${CYN}7${NC}) 重置 reality 密钥对\n"
+        printf "  ${CYN}8${NC}) 启用/禁用协议 ${DIM}(含 CF CDN)${NC}\n"
+        printf "  ${CYN}9${NC}) 只看分享链接\n"
+        printf " ${CYN}10${NC}) CF CDN 回源域名 ${DIM}(改了自动重签自签证书)${NC}\n"
+        printf " ${CYN}11${NC}) CF CDN 回源端口 ${DIM}($CF_PORT_LIST)${NC}\n"
+        printf " ${CYN}12${NC}) CF CDN 优选入口 ${DIM}(换加速 IP / 域名)${NC}\n"
+        printf " ${CYN}13${NC}) CF CDN WS 路径\n"
+        printf "  ${CYN}0${NC}) 退出\n"
         printf '请选择: '
         _c="$(tty_read)" || break
         case "$_c" in
@@ -1621,6 +1951,60 @@ do_edit() {
                 ;;
             8) toggle_protocols ;;
             9) show_links ;;
+            10)
+                if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
+                printf '新 CF 回源域名(当前 %s): ' "$CF_DOMAIN"
+                _v="$(tty_read)" || break
+                if [ -n "$_v" ]; then
+                    check_sni "$_v" || { warn "域名非法,已取消"; continue; }
+                    CF_DOMAIN="$_v"; apply_edit 1
+                else warn "未输入,已跳过"; fi
+                ;;
+            11)
+                if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
+                printf '新 CF 端口(当前 %s,可选 %s): ' "$CF_PORT" "$CF_PORT_LIST"
+                _v="$(tty_read)" || break
+                if check_cf_port "$_v" && check_new_port "$_v" "$CF_PORT"; then
+                    CF_PORT="$_v"; apply_edit 0
+                fi
+                ;;
+            12)
+                if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
+                printf '\n常用优选入口:\n'
+                printf "  ${CYN}[1]${NC} www.visa.com.hk       ${DIM}104.18.21.*   企业级 · 三网最优${NC}\n"
+                printf "  ${CYN}[2]${NC} www.shopify.com       ${DIM}172.64.145.*  企业级 · 独立段${NC}\n"
+                printf "  ${CYN}[3]${NC} www.udacity.com       ${DIM}172.64.145.*  企业级 · 同段备选${NC}\n"
+                printf "  ${CYN}[4]${NC} time.is               ${DIM}104.26.*      免费段 · 国内常用${NC}\n"
+                printf "  ${CYN}[5]${NC} www.digitalocean.com  ${DIM}104.19.*      免费段 · 另一方向${NC}\n"
+                printf "  ${CYN}[6]${NC} 手动输入自定义优选域名 / 优选 IP\n"
+                printf '请选择 [1-6, 回车保持当前 %s]: ' "$CF_OPT_HOST"
+                _v="$(tty_read)" || break
+                case "$_v" in
+                    ''|0) warn "保持当前 $CF_OPT_HOST"; continue ;;
+                    1) _h=www.visa.com.hk ;;
+                    2) _h=www.shopify.com ;;
+                    3) _h=www.udacity.com ;;
+                    4) _h=time.is ;;
+                    5) _h=www.digitalocean.com ;;
+                    6)
+                        printf '输入优选域名或 IP: '
+                        _h="$(tty_read)" || break
+                        [ -n "$_h" ] || { warn "未输入,已跳过"; continue; }
+                        check_sni "$_h" || { warn "非法入口,已取消"; continue; }
+                        ;;
+                    *) warn "无效选择: $_v,已取消"; continue ;;
+                esac
+                CF_OPT_HOST="$_h"; apply_edit 0
+                ;;
+            13)
+                if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
+                printf '新 WS 路径(当前 %s): ' "$CF_PATH"
+                _v="$(tty_read)" || break
+                if [ -n "$_v" ]; then
+                    check_cf_path "$_v" || { warn "路径非法,已取消"; continue; }
+                    CF_PATH="$_v"; apply_edit 0
+                else warn "未输入,已跳过"; fi
+                ;;
             *) warn "无效选择: $_c" ;;
         esac
     done
@@ -1896,40 +2280,40 @@ check_self_version_quiet() {
 }
 
 # ---------- 主菜单 ----------
+# 菜单项:彩色序号 + 灰色快捷键(对齐作者 vps-singbox-runbook 的观感)
+# ★ 第二段必须用 %b 而不是 %s:颜色转义是变量里的 \033 序列,%s 不会解析,会原样打出来
+_mi() { printf " ${CYN}%2s${NC} . %b\n" "$1" "$2"; }
+
 do_menu() {
     check_env
     while :; do
         clear 2>/dev/null || true
         show_banner
         if [ -f "$PARAMS" ]; then
-            cat <<EOF
-
- 1 . 查看节点信息 / 分享链接      (sb -n)
- 2 . 修改节点配置                 (sb -e)
- 3 . 启用 / 停用协议(单个)        (sb -p)
- 4 . 重启服务                     (sb -s)
- 5 . 升级 sing-box                (sb -v)
- 6 . 开启 BBR 加速                (sb -b)
- 7 . 删除整个节点(保留 sb 命令)   (sb -r)
- 8 . 彻底卸载(连 sb 一起删)       (sb -u)
- 9 . 检查脚本更新(升 sb 自身)     (sb -U)
- 10. 自建伪装站点                 (sb domain)
- 11. 体检(端口/证书/回落站)       (sb doctor)
- 12. 备份配置 / 回滚              (sb backup / sb rollback)
- 13. 伪装站点模板(tech/poetry)    (sb site)
- 0 . 退出
-
-EOF
+            printf '\n'
+            _mi  1 "查看节点信息 / 分享链接      ${DIM}(sb -n)${NC}"
+            _mi  2 "修改节点配置                 ${DIM}(sb -e)${NC}"
+            _mi  3 "启用 / 停用协议(单个)        ${DIM}(sb -p)${NC}"
+            _mi  4 "重启服务                     ${DIM}(sb -s)${NC}"
+            _mi  5 "升级 sing-box                ${DIM}(sb -v)${NC}"
+            _mi  6 "开启 BBR 加速                ${DIM}(sb -b)${NC}"
+            _mi  7 "删除整个节点(保留 sb 命令)   ${DIM}(sb -r)${NC}"
+            _mi  8 "彻底卸载(连 sb 一起删)       ${DIM}(sb -u)${NC}"
+            _mi  9 "检查脚本更新(升 sb 自身)     ${DIM}(sb -U)${NC}"
+            _mi 10 "自建伪装站点                 ${DIM}(sb domain)${NC}"
+            _mi 11 "体检(端口/证书/回落站)       ${DIM}(sb doctor)${NC}"
+            _mi 12 "备份配置 / 回滚              ${DIM}(sb backup / sb rollback)${NC}"
+            _mi 13 "伪装站点模板(tech/poetry)    ${DIM}(sb site)${NC}"
+            _mi  0 "退出"
+            printf '\n'
         else
-            cat <<EOF
-
- 1 . 安装节点                     (sb -i)
- 2 . 帮助                         (sb -h)
- 3 . 彻底卸载(连 sb 一起删)       (sb -u)
- 4 . 检查脚本更新(升 sb 自身)     (sb -U)
- 0 . 退出
-
-EOF
+            printf '\n'
+            _mi 1 "安装节点                     ${DIM}(sb -i)${NC}"
+            _mi 2 "帮助                         ${DIM}(sb -h)${NC}"
+            _mi 3 "彻底卸载(连 sb 一起删)       ${DIM}(sb -u)${NC}"
+            _mi 4 "检查脚本更新(升 sb 自身)     ${DIM}(sb -U)${NC}"
+            _mi 0 "退出"
+            printf '\n'
         fi
         check_self_version_quiet
         printf '请选择: '
@@ -1987,6 +2371,10 @@ do_help() {
   长参数也认: --info / --edit / --protocol / --restart / --upgrade / --bbr
               --install / --remove / --uninstall / --update / --help
   非交互编辑:  sb -e VLESS_PORT=65006 ENABLE_HY2=1
+  改 CF 节点:  sb -e CF_OPT_HOST=www.shopify.com      换优选入口(只改链接前半段)
+               sb -e CF_PORT=2053 CF_PATH=/vless-ws   改回源端口 / WS 路径
+               sb -e CF_DOMAIN=syd1.example.eu.org    换回源域名(自动重签自签证书)
+               sb -e ENABLE_CF=1 CF_DOMAIN=xxx        给老节点补装 CF CDN
 
   版本自检:    敲 sb 进菜单 —— 远端有新版时,菜单上方会自己冒出黄色提示
                或 sb -U 立即比对(顺便可一键升)
@@ -1995,11 +2383,26 @@ do_help() {
                  curl -fsSL https://raw.githubusercontent.com/ttbb1211/sing-box-debian/main/sing-box-debian.sh -o /usr/local/bin/sb && chmod +x /usr/local/bin/sb
 
 安装时可用的环境变量(非交互):
-  PROTOCOLS=vless|hy2|both   选协议,默认交互询问(回车=both)
+  PROTOCOLS=vless|hy2|cf|both|all  选协议,默认交互询问(回车=both)
   VLESS_PORT / HY2_PORT      端口
   SNI                        伪装域名,默认 www.broadcom.com
   NODE_NAME                  节点名,默认主机名
   SB_VERSION                 sing-box 版本,默认取最新 release
+  CF_DOMAIN / CF_PORT / CF_PATH / CF_OPT_HOST   CF CDN 参数(见下)
+
+Cloudflare CDN 节点(vless + ws + tls,可选,默认不装):
+  链路  客户端 → CF 边缘(优选入口) → 本机 CF_PORT
+  端口  只能从 CF 支持的 6 个里挑:443 / 2053 / 2083 / 2087 / 2096 / 8443,默认 2053
+  证书  自签 ECDSA(只用于 CF→源站这一段;客户端看到的是 CF 自己的证书)
+  ★ 回源端口不是 443 时,必须在 CF 加 Origin Rule:Destination Port = CF_PORT
+  ★ CF SSL/TLS 模式须为 Full;设 Full(strict) 会报 526
+  优选入口(方案 A,装完可用 sb -e 随时换):
+    [1] www.visa.com.hk       104.18.21.*    企业级 · 三网最优
+    [2] www.shopify.com       172.64.145.*   企业级 · 独立段
+    [3] www.udacity.com       172.64.145.*   企业级 · 同段备选
+    [4] time.is               104.26.*       免费段 · 国内常用
+    [5] www.digitalocean.com  104.19.*       免费段 · 另一方向
+    [6] 手动输入(支持 CloudflareST 自测优选 IP)
 
 两种伪装模式(装完可随时用 sb domain 切换):
   steal(默认)  借用大厂:SNI 指向别人的站,Reality 回落到 $SNI:443;hy2 自签证书,

@@ -35,8 +35,8 @@ onekey 只能跑 Alpine，而实际手上的 VPS 大多是 Debian/Ubuntu。本�
 | 系统 | Debian 10 / 11 / 12 / 13、Ubuntu 20.04 / 22.04 / 24.04 |
 | init | systemd |
 | 架构 | `x86_64`(amd64)、`aarch64`(arm64)、`armv7`、`armv6`、`i386` |
-| 协议 | vless-reality（xtls-rprx-vision）+ hysteria2 |
-| 证书 | `steal`（借用大厂证书 + hy2 自签，默认）/ `own`（自有域名 + Let's Encrypt 真证书） |
+| 协议 | vless-reality（xtls-rprx-vision）+ hysteria2 + Cloudflare CDN（vless-ws-tls，可选） |
+| 证书 | `steal`（借用大厂证书 + hy2 自签，默认）/ `own`（自有域名 + Let's Encrypt 真证书）/ CF CDN 回源自签 ECDSA |
 
 ---
 
@@ -102,6 +102,58 @@ hysteria2://<password>@<ip>:<port>?sni=你的域名#节点名
 | `≠443` | nginx | nginx 额外 `listen 443 ssl` 直接提供伪装站，浏览器访问域名正常打开 |
 
 早期版本在 `VLESS_PORT≠443` 时把 80 无条件 301 到空着的 443，浏览器会卡在「此网站不支持安全连接」。升级后重跑 `sb domain` 即可修好；443 被别的进程占着会自动跳过，只影响伪装不影响节点。
+
+---
+
+## Cloudflare CDN 节点（v1.4 起，可选）
+
+给一个已经在跑的节点**加一条走 Cloudflare 的链路**：`vless + ws + tls`。和 reality / hy2 并存，
+共用同一个 UUID，三份链接同时可用。适合「直连 IP 被墙、但 CF 还能通」的情况。
+
+```
+客户端 → CF 边缘（优选入口域名）→ 回源本机 CF_PORT
+```
+
+装的时候选协议 `4`（只装 CF）或 `5`（三个都装），也可以事后补装：
+
+```bash
+# 全新安装只装 CF
+PROTOCOLS=cf CF_DOMAIN=cf1.example.com CF_PORT=2053 bash sing-box-debian.sh
+
+# 给已装好的节点补装（也可用来改参数）
+sb -e ENABLE_CF=1 CF_DOMAIN=cf1.example.com
+sb -e CF_OPT_HOST=www.shopify.com      # 换优选入口
+sb -e CF_PORT=2083 CF_PATH=/vless-ws   # 换回源端口 / WS 路径
+sb -e ENABLE_CF=0                      # 关掉，reality / hy2 不受影响
+```
+
+**三个必须做对的点：**
+
+| 项 | 要求 |
+|---|---|
+| DNS | 该域名指向本机 IP，**橙云（Proxied）**；和 `own` 模式的灰云要求正好相反 |
+| 回源端口 | 只能从 CF 支持的 6 个里挑：`443` / `2053` / `2083` / `2087` / `2096` / `8443`。**不等于 443 时**要在 CF 加一条 Origin Rule：主机名匹配 → `Destination Port = 你选的端口`（CF 默认回源到 443） |
+| SSL 模式 | `Full`。回源证书是本脚本自签的 ECDSA（10 年），`Full (strict)` 会报 526 |
+
+**优选入口**内置 6 选 1（装完可用 `sb -e` 的第 12 项随时换）：
+
+| # | 入口 | 段 | 说明 |
+|---|---|---|---|
+| 1 | `www.visa.com.hk` | `104.18.21.*` | 企业级 · 三网最优（默认） |
+| 2 | `www.shopify.com` | `172.64.145.*` | 企业级 · 独立段 |
+| 3 | `www.udacity.com` | `172.64.145.*` | 企业级 · 同段备选 |
+| 4 | `time.is` | `104.26.*` | 免费段 · 国内常用 |
+| 5 | `www.digitalocean.com` | `104.19.*` | 免费段 · 另一方向 |
+| 6 | 手动输入 | — | 支持 CloudflareST 自测出来的优选 IP |
+
+生成的链接长这样，换入口只改 `@` 后面那段，其余不动：
+
+```
+vless://<UUID>@www.visa.com.hk:2053?encryption=none&security=tls&sni=cf1.example.com&fp=chrome&alpn=http%2F1.1&type=ws&host=cf1.example.com&path=%2Fvless-ws#节点名 CF
+```
+
+排障用 `sb doctor`：会单独检查 `cf-ws` 端口监听、自签证书 CN 是否对得上域名，
+以及经 CF 回源的返回码 —— 报 `52x` 就是 CF 连不上源站，多半是 Origin Rule 的端口没设。
 
 ---
 
