@@ -35,7 +35,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4.1"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4.2"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -320,7 +320,8 @@ cf_pub() { printf '%s\n' "${CF_PUB_PORT:-$CF_PORT}"; }
 
 ask_cf_config() {
     info "CF CDN 需要:一个已橙云的域名 + 回源端口。CF 只认 $CF_PORT_LIST 这 6 个端口。"
-    ask_text CF_DOMAIN "$(printf 'CF 回源域名(必须已橙云,如 syd1.example.eu.org): ')" ""
+    info "域名请用 cf- 前缀(如 cf-syd1.example.eu.org):Origin Rule 按前缀通配,配一次以后换域名不用再动 CF。"
+    ask_text CF_DOMAIN "$(printf 'CF 回源域名(须已橙云,建议 cf- 前缀,如 cf-syd1.example.eu.org): ')" ""
     [ -n "$CF_DOMAIN" ] || die "CF 模式必须指定回源域名(CF_DOMAIN)"
     check_sni "$CF_DOMAIN" || die "CF 回源域名非法: $CF_DOMAIN"
 
@@ -389,7 +390,8 @@ ask_cf_config() {
     ok "CF CDN: 本机监听 $CF_PORT,链接对外 $(cf_pub)$CF_PATH  经 $CF_OPT_HOST 加速"
     if [ "$CF_PORT" != "443" ]; then
         warn "回源端口是 $CF_PORT(非 443),CF 默认回源到 443,必须加一条 Origin Rule:"
-        warn "  Rules → Origin Rules → 主机名 $CF_DOMAIN 时 Destination Port = $CF_PORT"
+        warn "  Rules → Origin Rules → 主机名 starts_with \"cf-\" 时 Destination Port = $CF_PORT"
+        warn "  按 cf- 前缀通配(当前域名 $CF_DOMAIN),以后换域名只改服务器、不用再动 CF"
         warn "  另:SSL/TLS 模式须为 Full(自签证书),strict 会报 526"
     fi
 }
@@ -1844,7 +1846,7 @@ toggle_protocols() {
         else
             # 首次启用必须补域名:没有域名生成不出证书,inbound 也会非法
             if [ -z "${CF_DOMAIN:-}" ]; then
-                printf 'CF 回源域名(必须已橙云,如 syd1.example.eu.org): '
+                printf 'CF 回源域名(须已橙云,建议 cf- 前缀,如 cf-syd1.example.eu.org): '
                 _d="$(tty_read)" || _d=""
                 [ -n "$_d" ] || die "CF 域名不能为空,已取消"
                 check_sni "$_d" || die "CF 域名非法: $_d"
@@ -2016,7 +2018,7 @@ do_edit() {
             9) show_links ;;
             10)
                 if [ "${ENABLE_CF:-0}" != "1" ]; then warn "CF CDN 未启用,请先用 8) 启用"; continue; fi
-                printf '新 CF 回源域名(当前 %s): ' "$CF_DOMAIN"
+                printf '新 CF 回源域名(当前 %s;建议 cf- 前缀): ' "$CF_DOMAIN"
                 _v="$(tty_read)" || break
                 if [ -n "$_v" ]; then
                     check_sni "$_v" || { warn "域名非法,已取消"; continue; }
@@ -2043,7 +2045,7 @@ do_edit() {
                     [ "$_v" = "$CF_PORT" ] && CF_PUB_PORT="" || CF_PUB_PORT="$_v"
                     apply_edit 0
                     if [ -n "${CF_PUB_PORT:-}" ]; then
-                        warn "记得在 CF 加 Origin Rule: $CF_DOMAIN → Destination Port = $CF_PORT"
+                        warn "记得 CF 的 Origin Rule 要覆盖这个域名: starts_with(http.host,\"cf-\") → Destination Port = $CF_PORT"
                     fi
                 fi
                 ;;
@@ -2452,7 +2454,7 @@ do_help() {
   非交互编辑:  sb -e VLESS_PORT=65006 ENABLE_HY2=1
   改 CF 节点:  sb -e CF_OPT_HOST=www.shopify.com      换优选入口(只改链接前半段)
                sb -e CF_PORT=2053 CF_PATH=/vless-ws   改回源端口 / WS 路径
-               sb -e CF_DOMAIN=syd1.example.eu.org    换回源域名(自动重签自签证书)
+               sb -e CF_DOMAIN=cf-syd1.example.com    换回源域名(自动重签自签证书)
                sb -e ENABLE_CF=1 CF_DOMAIN=xxx        给老节点补装 CF CDN
                sb -e CF_PORT=2053 CF_PUB_PORT=443     本机听 2053、链接写 443(需 Origin Rule)
 

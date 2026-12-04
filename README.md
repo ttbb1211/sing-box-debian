@@ -4,7 +4,7 @@ Debian / Ubuntu 一键搭建 **vless-reality + hysteria2**，systemd 管理，�
 
 姊妹项目：[sing-box-onekey](https://github.com/ttbb1211/sing-box-onekey)（Alpine / OpenRC 专版）。
 两者**命令名一致**（`sb`）、**目录与服务名完全隔离**（`/etc/sb-onekey` + `sb-onekey.service`），
-可以和 fscarmen 的 `sing-box` 同机共存互不影响。
+与同机已有的其他 sing-box 部署互不影响。
 
 **版本与改动记录：[Releases](https://github.com/ttbb1211/sing-box-debian/releases)** · [全部提交](https://github.com/ttbb1211/sing-box-debian/commits/main)
 
@@ -118,10 +118,10 @@ hysteria2://<password>@<ip>:<port>?sni=你的域名#节点名
 
 ```bash
 # 全新安装只装 CF
-PROTOCOLS=cf CF_DOMAIN=cf1.example.com CF_PORT=2053 bash sing-box-debian.sh
+PROTOCOLS=cf CF_DOMAIN=cf-node.example.com CF_PORT=2053 bash sing-box-debian.sh
 
 # 给已装好的节点补装（也可用来改参数）
-sb -e ENABLE_CF=1 CF_DOMAIN=cf1.example.com
+sb -e ENABLE_CF=1 CF_DOMAIN=cf-node.example.com
 sb -e CF_OPT_HOST=www.shopify.com      # 换优选入口
 sb -e CF_PORT=2083 CF_PATH=/vless-ws   # 换回源端口 / WS 路径
 sb -e ENABLE_CF=0                      # 关掉，reality / hy2 不受影响
@@ -132,7 +132,7 @@ sb -e ENABLE_CF=0                      # 关掉，reality / hy2 不受影响
 | 项 | 要求 |
 |---|---|
 | DNS | 该域名指向本机 IP，**橙云（Proxied）**；和 `own` 模式的灰云要求正好相反 |
-| 回源端口 | 只能从 CF 支持的 6 个里挑：`443` / `2053` / `2083` / `2087` / `2096` / `8443`。**不等于 443 时**要在 CF 加一条 Origin Rule：主机名匹配 → `Destination Port = 你选的端口`（CF 默认回源到 443） |
+| 回源端口 | 只能从 CF 支持的 6 个里挑：`443` / `2053` / `2083` / `2087` / `2096` / `8443`。**不等于 443 时**要在 CF 加一条 Origin Rule：`starts_with(http.host, "cf-")` → `Destination Port = 你选的端口`（CF 默认回源到 443）。域名用 `cf-` 前缀可一次配好、以后换域名不用再动 CF |
 | SSL 模式 | `Full`。回源证书是本脚本自签的 ECDSA（10 年），`Full (strict)` 会报 526 |
 
 ### 本机 443 被占用怎么办
@@ -149,13 +149,35 @@ sb -e CF_PORT=2053 CF_PUB_PORT=443
 
 ```
 Rules → Origin Rules → Create rule
-  Hostname 等于 <你的域名>
+  Hostname  starts_with  "cf-"
   Destination Port → Rewrite to 2053
 ```
 
 `CF_PUB_PORT` 留空时等于 `CF_PORT`（老配置行为不变）。`sb doctor` 会额外检查这条链路：报 `52x` 就是 Origin Rule 没生效。
 
 > 反过来，如果本机 443 是空着的，直接 `CF_PORT=443` 最简单 —— 不用配 Origin Rule，少一个失败点。
+
+### 换域名不用重配 Origin Rule（推荐一次做对）
+
+Origin Rule 的 Hostname 条件别写死单个域名，改用**前缀通配**，以后换域名只改服务器、不动 CF：
+
+```
+Hostname  starts_with  "cf-"
+Destination Port → Rewrite to 2053
+```
+
+之后**凡走 CF 的域名一律加 `cf-` 前缀**（如 `cf-syd1.example.com`、`cf-kr.example.com`），
+换域名只需三步：
+
+```bash
+# ① CF 加一条橙云 A 记录：cf-xxx.example.com → 源站 IP
+# ② 源站换域名重签证书（不动端口、不动路径）
+sb -e CF_DOMAIN=cf-xxx.example.com
+# ③ 重新出链接，完事
+```
+
+> 为什么不用 `matches`：那是付费运算符，免费版报 `not entitled: the use of operator Matches is not allowed`。
+> `starts_with` 免费可用，效果一样。
 
 **优选入口**内置 6 选 1（装完可用 `sb -e` 的第 13 项随时换）：
 
@@ -171,28 +193,11 @@ Rules → Origin Rules → Create rule
 生成的链接长这样，换入口只改 `@` 后面那段，其余不动：
 
 ```
-vless://<UUID>@www.visa.com.hk:2053?encryption=none&security=tls&sni=cf1.example.com&fp=chrome&alpn=http%2F1.1&type=ws&host=cf1.example.com&path=%2Fvless-ws#节点名 CF
+vless://<UUID>@www.visa.com.hk:2053?encryption=none&security=tls&sni=cf-node.example.com&fp=chrome&alpn=http%2F1.1&type=ws&host=cf-node.example.com&path=%2Fvless-ws#节点名 CF
 ```
 
 排障用 `sb doctor`：会单独检查 `cf-ws` 端口监听、自签证书 CN 是否对得上域名，
 以及经 CF 回源的返回码 —— 报 `52x` 就是 CF 连不上源站，多半是 Origin Rule 的端口没设。
-
----
-
-## 从 fscarmen 迁移
-
-两者可同机共存，但端口不能冲突。迁移步骤：
-
-```bash
-# 1. 装本脚本，用不同的端口避开现有节点
-PROTOCOLS=vless,hy2 VLESS_PORT=443 HY2_PORT=8443 bash sing-box-debian.sh
-
-# 2. 验证新节点可用后，停掉并卸载旧节点
-sb -n                      # 确认新节点正常
-# 旧节点按 fscarmen 的菜单卸载
-```
-
-⚠️ 如果 443 已被 fscarmen 的 reality 占用，先停旧服务再装新的，或反过来先装新的用别的端口。
 
 ---
 

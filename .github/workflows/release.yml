@@ -32,6 +32,7 @@ jobs:
           # ★ 这张表要跟历史 Release 的实际标题保持一致，否则同步逻辑会把旧标题改成纯 tag 名。
           title_for() {
             case "$1" in
+              v1.4.2) echo "v1.4.2 — 提示语引导 cf- 前缀命名（Origin Rule 通配，换域名不动 CF）" ;;
               v1.4.1) echo "v1.4.1 — CF_PUB_PORT：443 被占用时仍可用 443 入口" ;;
               v1.4) echo "v1.4 — 新增 Cloudflare CDN 节点（vless + ws + tls）" ;;
               v1.3) echo "v1.3 — Reality 不在 443 时由 nginx 提供伪装站" ;;
