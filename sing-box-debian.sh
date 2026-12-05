@@ -35,7 +35,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4.2"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4.3"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -1858,8 +1858,28 @@ toggle_protocols() {
             ENABLE_CF=1
             _pick_port CF_PORT cf
             check_cf_port "$CF_PORT" || die "CF 只代理 $CF_PORT_LIST,请改用 sb -e CF_PORT=2053"
+
+            # 对外端口:本机 443 被占时的解法 —— 回源走别的端口,链接仍写 443
+            if [ -z "${CF_PUB_PORT:-}" ]; then
+                printf '对外端口 [回车=与回源端口相同;若本机 443 被占用、想用 443 做入口就填 443]: '
+                CF_PUB_PORT="$(tty_read)" || CF_PUB_PORT=""
+            fi
+            while [ -n "${CF_PUB_PORT:-}" ] && ! check_cf_port "$CF_PUB_PORT"; do
+                printf '重新输入对外端口(直接回车=与回源端口相同): '
+                _v="$(tty_read)" || _v=""
+                [ -z "$_v" ] && { CF_PUB_PORT=""; break; }
+                CF_PUB_PORT="$_v"
+            done
+            # 与回源端口相同就没必要单独存,留空更干净
+            [ "${CF_PUB_PORT:-}" = "$CF_PORT" ] && CF_PUB_PORT=""
+
             gen_cf_cert
-            _done="已启用 CF CDN ($CF_DOMAIN:$CF_PORT$CF_PATH 经 $CF_OPT_HOST)"
+            if [ -n "${CF_PUB_PORT:-}" ]; then
+                _done="已启用 CF CDN (回源 $CF_DOMAIN:$CF_PORT$CF_PATH,链接对外 $(cf_pub),经 $CF_OPT_HOST)"
+                info "链接对外 $(cf_pub)、回源 $CF_PORT:CF 需 Origin Rule 把 Destination Port 改写成 $CF_PORT,SSL/TLS 模式须为 Full"
+            else
+                _done="已启用 CF CDN ($CF_DOMAIN:$CF_PORT$CF_PATH 经 $CF_OPT_HOST)"
+            fi
         fi
         ;;
     esac
