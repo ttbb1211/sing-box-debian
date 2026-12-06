@@ -35,7 +35,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4.5"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4.6"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -2374,19 +2374,30 @@ do_self_update() {
 # 老版本不认识 sb -U(先有鸡还是先有蛋),所以菜单里常驻一行提示:
 # 每次会话只查一次、仅交互终端才查、超时 4s 静默放弃,查不到就当没这回事。
 _SELF_CHK=0
+_NEW_VER=""      # 远端有新版时记下目标版本(空 = 已最新,菜单不提示)
+_SKIP_VER=""     # 本次会话按过 n 的版本,用来在菜单里持续显示「已跳过」
 check_self_version_quiet() {
-    [ "$_SELF_CHK" = "1" ] && return 0
-    _SELF_CHK=1
-    has_tty || return 0
-    _tmp="$(mktemp /tmp/.sb-verchk.XXXXXX 2>/dev/null)" || return 0
-    _rv="$(_fetch_remote_ver "$_tmp" 4)"
-    rm -f "$_tmp"
-    case "$_rv" in
-        ''|*[!0-9.]*) return 0 ;;
-    esac
-    [ "$_rv" = "$SCRIPT_VER" ] && return 0
-    _ver_gt "$SCRIPT_VER" "$_rv" && return 0
-    printf "${YLW}[有新版本] 脚本 v$SCRIPT_VER → v$_rv,敲菜单里的「检查脚本更新」或 sb -U 升级${NC}\n"
+    # ① 只查一次:仅交互终端、超时 4s、查不到就当没这回事
+    if [ "$_SELF_CHK" != "1" ]; then
+        _SELF_CHK=1
+        if has_tty; then
+            _tmp="$(mktemp /tmp/.sb-verchk.XXXXXX 2>/dev/null)" && {
+                _rv="$(_fetch_remote_ver "$_tmp" 4)"
+                rm -f "$_tmp"
+                case "$_rv" in ''|*[!0-9.]*) _rv="" ;; esac
+                if [ -n "$_rv" ] && _ver_gt "$_rv" "$SCRIPT_VER"; then
+                    _NEW_VER="$_rv"
+                fi
+            }
+        fi
+    fi
+    # ② 每次重绘都按当前状态渲染:已最新 => 什么都不打
+    [ -n "${_NEW_VER:-}" ] || return 0
+    if [ -n "${_SKIP_VER:-}" ]; then
+        printf "${DIM}[已跳过升级] v$_NEW_VER —— 想升随时按 y,下次启动仍会提示${NC}\n"
+    else
+        printf "${YLW}[有新版本] 脚本 v$SCRIPT_VER → v$_NEW_VER${NC}   ${DIM}y=立即升级   n=跳过本次${NC}\n"
+    fi
 }
 
 # ---------- 主菜单 ----------
@@ -2410,11 +2421,10 @@ do_menu() {
             _mi  6 "开启 BBR 加速                ${DIM}(sb -b)${NC}"
             _mi  7 "删除整个节点(保留 sb 命令)   ${DIM}(sb -r)${NC}"
             _mi  8 "彻底卸载(连 sb 一起删)       ${DIM}(sb -u)${NC}"
-            _mi  9 "检查脚本更新(升 sb 自身)     ${DIM}(sb -U)${NC}"
-            _mi 10 "自建伪装站点                 ${DIM}(sb domain)${NC}"
-            _mi 11 "体检(端口/证书/回落站)       ${DIM}(sb doctor)${NC}"
-            _mi 12 "备份配置 / 回滚              ${DIM}(sb backup / sb rollback)${NC}"
-            _mi 13 "伪装站点模板(tech/poetry)    ${DIM}(sb site)${NC}"
+            _mi  9 "自建伪装站点                 ${DIM}(sb domain)${NC}"
+            _mi 10 "体检(端口/证书/回落站)       ${DIM}(sb doctor)${NC}"
+            _mi 11 "备份配置 / 回滚              ${DIM}(sb backup / sb rollback)${NC}"
+            _mi 12 "伪装站点模板(tech/poetry)    ${DIM}(sb site)${NC}"
             _mi  0 "退出"
             printf '\n'
         else
@@ -2422,7 +2432,6 @@ do_menu() {
             _mi 1 "安装节点                     ${DIM}(sb -i)${NC}"
             _mi 2 "帮助                         ${DIM}(sb -h)${NC}"
             _mi 3 "彻底卸载(连 sb 一起删)       ${DIM}(sb -u)${NC}"
-            _mi 4 "检查脚本更新(升 sb 自身)     ${DIM}(sb -U)${NC}"
             _mi 0 "退出"
             printf '\n'
         fi
@@ -2433,16 +2442,28 @@ do_menu() {
             1) if [ -f "$PARAMS" ]; then do_info; else do_install; fi ;;
             2) if [ -f "$PARAMS" ]; then do_edit; else do_help; fi ;;
             3) if [ -f "$PARAMS" ]; then do_edit_protocols; else do_uninstall; return 0; fi ;;
-            4) if [ -f "$PARAMS" ]; then do_restart; else do_self_update; fi ;;
+            4) if [ -f "$PARAMS" ]; then do_restart; else warn "无此项,按 0 退出"; fi ;;
             5) if [ -f "$PARAMS" ]; then do_upgrade; else warn "未安装"; fi ;;
             6) do_bbr ;;
             7) if [ -f "$PARAMS" ]; then do_remove; else warn "未安装"; fi ;;
             8) do_uninstall; return 0 ;;
-            9) do_self_update ;;
-            10) do_domain "$@" ;;
-            11) do_doctor ;;
-            12) do_backup; printf '\n回滚请用: sb rollback\n' ;;
-            13) do_site "$@" ;;
+            9) do_domain "$@" ;;
+            10) do_doctor ;;
+            11) do_backup; printf '\n回滚请用: sb rollback\n' ;;
+            12) do_site "$@" ;;
+            y|Y) if [ -n "${_NEW_VER:-}" ]; then
+                     do_self_update
+                     # 升级成功会 exec 新版,走不到这;走到这 = 取消/失败/已是新版
+                     _ver_gt "${_NEW_VER:-0}" "$SCRIPT_VER" && _SKIP_VER="$_NEW_VER"
+                 else
+                     warn "当前已是最新版 v$SCRIPT_VER"
+                 fi ;;
+            n|N) if [ -n "${_NEW_VER:-}" ]; then
+                     _SKIP_VER="$_NEW_VER"
+                     warn "已跳过本次升级,下次启动仍会提示"
+                 else
+                     warn "无效选择: $_c"
+                 fi ;;
             0|q|Q|exit) return 0 ;;
             '') return 0 ;;
             *) warn "无效选择: $_c" ;;
@@ -2470,7 +2491,7 @@ do_help() {
   安装节点             sb -i     已安装会拒绝,需先 sb -r
   删除整个节点         sb -r     服务/配置/证书全清(会二次确认),保留 sb 命令
   彻底卸载             sb -u     节点 + sb 命令一起删
-  检查脚本更新         sb -U     对比远端版本,有新版可一键升级 sb 自身
+  检查脚本更新         sb -U     对比远端版本并升级 sb 自身(菜单里有新版时直接按 y)
   自建伪装站点         sb domain  签 LE 证书 + 装 nginx 回落站 + 改配置 + 出链接
                       sb domain --adopt  只把现有手工配置反填进 params.env
   体检                 sb doctor 服务/端口归属/handshake/证书/解析/回落站 逐项检查
