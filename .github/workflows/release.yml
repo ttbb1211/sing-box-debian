@@ -75,15 +75,21 @@ jobs:
 
             echo "补建 Release: $tag"
             if [ -f "$notes" ]; then
-              gh release create "$tag" \
-                --title "$want" \
-                --notes-file "$notes" \
-                --verify-tag
+              _args=(--title "$want" --notes-file "$notes" --verify-tag)
             else
-              gh release create "$tag" \
-                --title "$want" \
-                --generate-notes \
-                --verify-tag
+              _args=(--title "$want" --generate-notes --verify-tag)
+            fi
+            # ★ 并发竞态:推 main 与推 tag 的两个 run 可能同时走到这里,后到的拿 422。
+            #   只要 Release 确实存在(或 tag 还没推到远端)就不算失败,别让 set -e 直接退出。
+            if ! gh release create "$tag" "${_args[@]}"; then
+              if gh release view "$tag" >/dev/null 2>&1; then
+                echo "已存在(并发创建),跳过: $tag"
+              elif ! git ls-remote --exit-code --tags origin "$tag" >/dev/null 2>&1; then
+                echo "远端还没有 $tag(推送进行中),交给 tag 触发的 run 处理"
+              else
+                echo "创建 Release 失败: $tag" >&2
+                exit 1
+              fi
             fi
             changed=1
           done
