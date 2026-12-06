@@ -32,6 +32,7 @@ jobs:
           # ★ 这张表要跟历史 Release 的实际标题保持一致，否则同步逻辑会把旧标题改成纯 tag 名。
           title_for() {
             case "$1" in
+              v1.5.0) echo "v1.5.0 — sb -u 改为升级脚本 + 卸载走 sb uninstall + 粉红 logo/256 色亮黄/BBR 状态" ;;
               v1.4.2) echo "v1.4.2 — 提示语引导 cf- 前缀命名（Origin Rule 通配，换域名不动 CF）" ;;
               v1.4.6) echo "v1.4.6 — 菜单里直接按 y 升级（删除菜单项 9，提示行给 y/n）" ;;
               v1.4.5) echo "v1.4.5 — 菜单内升级后自动载入新版（免回车/退出/重敲 sb）" ;;

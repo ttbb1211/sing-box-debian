@@ -12,10 +12,11 @@
 #    PROTOCOLS=vless,hy2 VLESS_PORT=6501 HY2_PORT=6502 sh ... # 全参数非交互
 #
 #  安装完成后脚本自身会被装成命令 sb,直接敲 sb 出交互菜单:
-#    sb                  # 交互菜单(13 项:信息/改配置/协议/重启/升级/BBR/删节点/卸载/… )
+#    sb                  # 交互菜单(12 项:信息/改配置/协议/重启/升级/BBR/删节点/卸载/… )
 #    sb -n  查看节点信息      sb -e  修改节点配置      sb -p  增减协议
 #    sb -s  重启服务          sb -v  升级 sing-box     sb -b  开启 BBR
-#    sb -r  删除节点(留命令)  sb -u  彻底卸载          sb -h  帮助
+#    sb -r  删除节点(留命令)  sb -u  升级脚本自身       sb -h  帮助
+#    sb uninstall            # 彻底卸载(节点 + sb 命令一起删)
 #    sb -e SNI=www.nvidia.com VLESS_PORT=65010    # 非交互编辑
 #
 #  v2.0 新增「伪装模式」: steal(借用大厂,默认) / own(自建伪装站点,自有域名+真证书)
@@ -35,7 +36,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4.6"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.5.0"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -84,6 +85,29 @@ THEME_TECH_B64='H4sIAAAAAAAAA+1aW1MbSZb2s39FLhOxDxstQOLmtTERsz0zno3YnulYzzzMYyEV
 THEME_POETRY_B64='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'
 
 RED='\033[31m'; GRN='\033[32m'; CYN='\033[36m'; YLW='\033[33m'; DIM='\033[2m'; NC='\033[0m'
+WHT='\033[97m'
+# 亮黄:优先 256 色(226 = 纯黄,不受终端调色板影响);老终端退回加粗黄
+# 粉红:256 色 212;老终端退回亮品红
+case "${TERM:-}" in
+    *256color*) LYEL='\033[38;5;226m'; PNK='\033[38;5;212m' ;;
+    *)          LYEL='\033[1;33m';      PNK='\033[95m' ;;
+esac
+_RULE='──────────────────────────────────────────────────────────'
+# 终端尺寸 / logo 显隐(太窄或太矮时自动隐藏,避免折行把界面搞乱)
+_term_size() {
+    _ts="$(stty size 2>/dev/null)" || _ts=""
+    case "$_ts" in
+        [0-9]*' '[0-9]*) _ROWS="${_ts%% *}"; _COLS="${_ts##* }" ;;
+        *) _ROWS=24; _COLS=80 ;;
+    esac
+}
+_logo_ok() {
+    [ "${SB_NO_LOGO:-0}" = "1" ] && return 1
+    _term_size
+    [ "$_COLS" -ge 40 ] || return 1
+    [ "$_ROWS" -ge 28 ] || return 1
+    return 0
+}
 ok()  { printf "${GRN}[OK]${NC} %s\n" "$1"; }
 info(){ printf "\033[1;36m[INFO]\033[0m \033[36m%s\033[0m\n" "$1"; }
 warn(){ printf "${YLW}[警告]${NC} %s\n" "$1"; }
@@ -869,28 +893,47 @@ region_of() {  # $1=ip
 }
 
 show_banner() {
-    printf "${CYN}================================================================${NC}\n"
-    printf " ${GRN}sing-box-debian${NC}  v%s\n" "$SCRIPT_VER"
-    printf " 系统: %s\n" "$(sys_desc)"
+    if _logo_ok; then
+        printf "${PNK}%s${NC}\n" '  _____   _____  ____    ____'
+        printf "${PNK}%s${NC}\n" ' |_   _| |_   _| | __ )  | __ )'
+        printf "${PNK}%s${NC}\n" '   | |     | |   |  _ \  |  _ \'
+        printf "${PNK}%s${NC}\n" '   | |     | |   | |_) | | |_) |'
+        printf "${PNK}%s${NC}\n" '   |_|     |_|   |____/  |____/'
+        printf '\n'
+    fi
+    printf " ${WHT}sing-box-debian${NC}  ${LYEL}v%s${NC}\n" "$SCRIPT_VER"
+    printf "${YLW}%s${NC}\n" "$_RULE"
+    printf " ${DIM}系统:${NC} %s\n" "$(sys_desc)"
     if [ -z "${_IP_CACHE:-}" ]; then
         _IP_CACHE="$(get_ip 2>/dev/null)" || _IP_CACHE=""
     fi
+    # BBR 状态:读 proc,不依赖 sysctl 二进制;缓存在全局,菜单重绘不重复读
+    if [ -z "${_BBR:-}" ]; then
+        _BBR="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)" || _BBR=""
+    fi
+    if [ "$_BBR" = "bbr" ]; then
+        _bbr="   ${DIM}BBR:${NC} ${GRN}已开启${NC}"
+    elif [ -n "$_BBR" ]; then
+        _bbr="   ${DIM}BBR:${NC} ${YLW}未开启${NC} ${DIM}($_BBR)${NC}"
+    else
+        _bbr="   ${DIM}BBR:${NC} ${DIM}未知${NC}"
+    fi
     if [ -n "$_IP_CACHE" ]; then
         region_of "$_IP_CACHE"
-        printf " IP  : %s (%s)\n" "$_IP_CACHE" "$_REGION"
+        printf " ${DIM}IP  :${NC} %s ${DIM}(%s)${NC}%b\n" "$_IP_CACHE" "$_REGION" "$_bbr"
     else
-        printf " IP  : ${YLW}获取失败${NC}\n"
+        printf " ${DIM}IP  :${NC} ${YLW}获取失败${NC}%b\n" "$_bbr"
     fi
     if [ -f "$PARAMS" ]; then
         load_params
-        printf " 服务: "
+        printf " ${DIM}服务:${NC} "
         if svc_status; then printf "${GRN}运行中${NC}"; else printf "${RED}未运行${NC}"; fi
-        printf "   协议: "
+        printf "   ${DIM}协议:${NC} "
         _any=""
         if [ "$ENABLE_VLESS" = "1" ]; then printf 'vless-reality'; _any=1; fi
         if [ "$ENABLE_HY2" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'hysteria2'; _any=1; fi
         if [ "${ENABLE_CF:-0}" = "1" ]; then [ -n "$_any" ] && printf ' + '; printf 'vless-ws'; fi
-        printf "\n 端口: "
+        printf "\n ${DIM}端口:${NC} "
         _any=""
         if [ "$ENABLE_VLESS" = "1" ]; then
             printf '%s/TCP(%s)' "$VLESS_PORT" "$(port_state "$VLESS_PORT" tcp)"; _any=1
@@ -905,9 +948,9 @@ show_banner() {
         fi
         printf "\n"
     else
-        printf " 状态: ${YLW}未安装${NC}\n"
+        printf " ${DIM}状态:${NC} ${YLW}未安装${NC}\n"
     fi
-    printf "${CYN}================================================================${NC}\n"
+    printf "${YLW}%s${NC}\n" "$_RULE"
 }
 
 # 把脚本自身装成 sb(菜单入口),并建 sbctl 兼容软链
@@ -1712,7 +1755,7 @@ do_info() {
     fi
     printf "${CYN}==============================${NC}\n"
     show_links
-    printf "\n  改配置: ${CYN}sb -e${NC}    卸载: ${CYN}sb -u${NC}    菜单: ${CYN}sb${NC}    帮助: ${CYN}sb -h${NC}\n\n"
+    printf "\n  改配置: ${CYN}sb -e${NC}    卸载: ${CYN}sb uninstall${NC}    菜单: ${CYN}sb${NC}    帮助: ${CYN}sb -h${NC}\n\n"
 }
 
 # ---------- 编辑 ----------
@@ -2361,7 +2404,7 @@ do_self_update() {
     _ensure_alt_link
     ok "脚本已升级: v$SCRIPT_VER → v$_rv"
     # 菜单里升级:直接 exec 新版,免去「回车 → 旧菜单 → 0 退出 → 再敲 sb」
-    # 命令行直接 sb -U 时不 exec,保持「升级完回 shell」的老行为
+    # 命令行直接 sb -u 时不 exec,保持「升级完回 shell」的老行为
     if [ "${_IN_MENU:-0}" = "1" ] && [ -x "$SELF_BIN" ] && has_tty; then
         info "正在载入新版菜单..."
         printf '\n'
@@ -2371,7 +2414,7 @@ do_self_update() {
 }
 
 # ---------- 进菜单时静默自检版本 ----------
-# 老版本不认识 sb -U(先有鸡还是先有蛋),所以菜单里常驻一行提示:
+# 老版本可能不认识 sb -u / 菜单自检(先有鸡还是先有蛋),所以菜单里常驻一行提示:
 # 每次会话只查一次、仅交互终端才查、超时 4s 静默放弃,查不到就当没这回事。
 _SELF_CHK=0
 _NEW_VER=""      # 远端有新版时记下目标版本(空 = 已最新,菜单不提示)
@@ -2401,9 +2444,13 @@ check_self_version_quiet() {
 }
 
 # ---------- 主菜单 ----------
-# 菜单项:彩色序号 + 灰色快捷键(对齐作者 vps-singbox-runbook 的观感)
-# ★ 第二段必须用 %b 而不是 %s:颜色转义是变量里的 \033 序列,%s 不会解析,会原样打出来
-_mi() { printf " ${CYN}%2s${NC} . %b\n" "$1" "$2"; }
+# 菜单项:绿色 [n] 序号 + 亮白标题 + 灰色快捷键
+# ★ 必须用 %b 而不是 %s:颜色转义是变量里的 \033 序列,%s 不会解析,会原样打出来
+# ★ [1]+2 空格 与 [10]+1 空格 同为 5 显示列,标题列不用重排
+_mi() {
+    if [ ${#1} -eq 1 ]; then _mpad="  "; else _mpad=" "; fi
+    printf "${GRN}[%s]${NC}%s${WHT}%b${NC}\n" "$1" "$_mpad" "$2"
+}
 
 do_menu() {
     check_env
@@ -2420,7 +2467,7 @@ do_menu() {
             _mi  5 "升级 sing-box                ${DIM}(sb -v)${NC}"
             _mi  6 "开启 BBR 加速                ${DIM}(sb -b)${NC}"
             _mi  7 "删除整个节点(保留 sb 命令)   ${DIM}(sb -r)${NC}"
-            _mi  8 "彻底卸载(连 sb 一起删)       ${DIM}(sb -u)${NC}"
+            _mi  8 "彻底卸载(连 sb 一起删)       ${DIM}(sb uninstall)${NC}"
             _mi  9 "自建伪装站点                 ${DIM}(sb domain)${NC}"
             _mi 10 "体检(端口/证书/回落站)       ${DIM}(sb doctor)${NC}"
             _mi 11 "备份配置 / 回滚              ${DIM}(sb backup / sb rollback)${NC}"
@@ -2431,7 +2478,7 @@ do_menu() {
             printf '\n'
             _mi 1 "安装节点                     ${DIM}(sb -i)${NC}"
             _mi 2 "帮助                         ${DIM}(sb -h)${NC}"
-            _mi 3 "彻底卸载(连 sb 一起删)       ${DIM}(sb -u)${NC}"
+            _mi 3 "彻底卸载(连 sb 一起删)       ${DIM}(sb uninstall)${NC}"
             _mi 0 "退出"
             printf '\n'
         fi
@@ -2480,25 +2527,25 @@ do_help() {
 用法:  sb                直接敲 = 出交互菜单(推荐)
        sb <参数>         或按下面短参数调用
 
-  菜单项               短参数    说明
-  ------------------   -------   --------------------------------------------
-  查看节点信息         sb -n     协议/端口/监听状态/服务状态/分享链接
-  修改节点配置         sb -e     改节点名/SNI/端口/重置凭据/启停协议
-  启用 / 停用协议      sb -p     只动单个协议,另一个继续用,凭据保留
-  重启服务             sb -s     重启 sb-onekey 服务
-  升级 sing-box        sb -v     检查并升级到最新 release
-  开启 BBR 加速        sb -b     写 sysctl 并持久化(已是 BBR 则跳过)
-  安装节点             sb -i     已安装会拒绝,需先 sb -r
-  删除整个节点         sb -r     服务/配置/证书全清(会二次确认),保留 sb 命令
-  彻底卸载             sb -u     节点 + sb 命令一起删
-  检查脚本更新         sb -U     对比远端版本并升级 sb 自身(菜单里有新版时直接按 y)
-  自建伪装站点         sb domain  签 LE 证书 + 装 nginx 回落站 + 改配置 + 出链接
-                      sb domain --adopt  只把现有手工配置反填进 params.env
-  体检                 sb doctor 服务/端口归属/handshake/证书/解析/回落站 逐项检查
-  备份 / 回滚          sb backup / sb rollback   配置改动前自动备份,留最近 5 份
-  伪装站点模板         sb site --theme=poetry|tech [--dir=路径]
-  续期钩子             sb reload-cert  给 acme.sh 当 --reloadcmd,别手工调
-  帮助                 sb -h     显示本帮助
+  菜单项            短参数                   说明
+  ------------------------------------------ ----------------------------------
+  查看节点信息      sb -n                    协议/端口/监听/服务/分享链接
+  修改节点配置      sb -e                    改节点名/SNI/端口/重置凭据/启停协议
+  启用 / 停用协议   sb -p                    只动单个协议,另一个继续用,凭据保留
+  重启服务          sb -s                    重启 sb-onekey 服务
+  升级 sing-box     sb -v                    检查并升级到最新 release
+  开启 BBR 加速     sb -b                    写 sysctl 并持久化(已是 BBR 则跳过)
+  安装节点          sb -i                    已安装会拒绝,需先 sb -r
+  删除整个节点      sb -r                    服务/配置/证书全清(二次确认),留 sb
+  彻底卸载          sb uninstall             节点 + sb 命令一起删(二次确认)
+  检查脚本更新      sb -u                    对比远端并升级 sb 自身(有新版按 y)
+  自建伪装站点      sb domain                签 LE 证书 + 装 nginx 回落站 + 改配置
+                    sb domain --adopt        只把现有手工配置反填进 params.env
+  体检              sb doctor                服务/端口/证书/解析/回落站逐项查
+  备份 / 回滚       sb backup / sb rollback  配置改动前自动备份,留最近 5 份
+  伪装站点模板      sb site --theme=...      tech=技术博客 / poetry=古诗词
+  续期钩子          sb reload-cert           给 acme.sh 当 --reloadcmd,别手工调
+  帮助              sb -h                    显示本帮助
 
   长参数也认: --info / --edit / --protocol / --restart / --upgrade / --bbr
               --install / --remove / --uninstall / --update / --help
@@ -2510,9 +2557,10 @@ do_help() {
                sb -e CF_PORT=2053 CF_PUB_PORT=443     本机听 2053、链接写 443(需 Origin Rule)
 
   版本自检:    敲 sb 进菜单 —— 远端有新版时,菜单上方会自己冒出黄色提示
-               或 sb -U 立即比对(顺便可一键升)
-  升级脚本:    sb -U  (只换 sb 命令,不动节点/配置/证书)
-  老版本升级:  当前 sb 若不认识 -U,先执行:
+               或 sb -u 立即比对(顺便可一键升)
+  升级脚本:    sb -u  (只换 sb 命令,不动节点/配置/证书)
+  ★ 注意:     v1.5.0 起 -u 才是「升级脚本」;更老的版本上 -u 是「彻底卸载」!
+              老版本(v1.4.6 及更早)请用 -U 升级,或手工覆盖:
                  curl -fsSL https://raw.githubusercontent.com/ttbb1211/sing-box-debian/main/sing-box-debian.sh -o /usr/local/bin/sb && chmod +x /usr/local/bin/sb
 
 安装时可用的环境变量(非交互):
@@ -2578,8 +2626,9 @@ case "${1:-}" in
     -v|--upgrade|upgrade)                          do_upgrade ;;
     -b|--bbr|bbr)                                  do_bbr ;;
     -r|--remove|remove|del|rm|delete)              do_remove ;;
-    -u|--uninstall|uninstall|purge)                do_uninstall ;;
-    -U|--update|--self-update|update|self-update)  do_self_update ;;
+    -u|--update|--self-update|update|self-update)  do_self_update ;;
+    uninstall|--uninstall|purge)                   do_uninstall ;;
+    -U) die "v1.5.0 起「升级脚本」改成 sb -u (小写);-U 已移除。卸载请用 sb uninstall" ;;
     -d|--domain|domain)                            do_domain "$@" ;;
     -t|--doctor|doctor|check)                      do_doctor ;;
     -k|--backup|backup)                            do_backup ;;
