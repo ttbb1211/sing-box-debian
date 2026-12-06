@@ -33,6 +33,7 @@ jobs:
           title_for() {
             case "$1" in
               v1.4.2) echo "v1.4.2 — 提示语引导 cf- 前缀命名（Origin Rule 通配，换域名不动 CF）" ;;
+              v1.4.4) echo "v1.4.4 — 分享链接区排版与配色（INFO 不再贴链接，正文带色）" ;;
               v1.4.3) echo "v1.4.3 — 修复 sb -p 启用 CF 时漏问对外端口（443 入口）" ;;
               v1.4.1) echo "v1.4.1 — CF_PUB_PORT：443 被占用时仍可用 443 入口" ;;
               v1.4) echo "v1.4 — 新增 Cloudflare CDN 节点（vless + ws + tls）" ;;

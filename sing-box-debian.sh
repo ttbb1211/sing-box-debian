@@ -35,7 +35,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4.3"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4.4"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -85,7 +85,7 @@ THEME_POETRY_B64='H4sIAAAAAAAAA+xcWW9bSXb2c/8KRkGAJGjZsmRJE7dbQNAJEiTAJEHnJY+0RN
 
 RED='\033[31m'; GRN='\033[32m'; CYN='\033[36m'; YLW='\033[33m'; DIM='\033[2m'; NC='\033[0m'
 ok()  { printf "${GRN}[OK]${NC} %s\n" "$1"; }
-info(){ printf "${CYN}[INFO]${NC} %s\n" "$1"; }
+info(){ printf "\033[1;36m[INFO]\033[0m \033[36m%s\033[0m\n" "$1"; }
 warn(){ printf "${YLW}[警告]${NC} %s\n" "$1"; }
 die() { printf "${RED}[错误]${NC} %s\n" "$1" >&2; exit 1; }
 
@@ -975,6 +975,7 @@ show_links() {
             echo "hysteria2://${HY2_PASS}@${_ip}:${HY2_PORT}?sni=${SNI}#${_n2}"
             echo ""
             info "hy2 证书: ${_iss:-未知签发者} / 到期 ${_end:-未知}"
+            echo ""
         else
             _fp="$(openssl x509 -in "$_crt" -outform der 2>/dev/null | openssl dgst -sha256 -hex | awk '{print $2}' | tr -d ':' | tr 'a-z' 'A-Z')"
             [ -n "$_fp" ] || die "hy2 证书缺失或损坏,请执行: sb -e 重新生成证书"
@@ -995,6 +996,7 @@ show_links() {
         else
             info "CF 优选入口: ${CF_OPT_HOST}  (换入口只改 @ 后面那段,其余不动)"
         fi
+        echo ""
     fi
     printf "${CYN}==============================${NC}\n"
 }
