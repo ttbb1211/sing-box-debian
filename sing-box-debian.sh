@@ -35,7 +35,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.4.4"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.4.5"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -2360,6 +2360,13 @@ do_self_update() {
     rm -f "$_tmp"
     _ensure_alt_link
     ok "脚本已升级: v$SCRIPT_VER → v$_rv"
+    # 菜单里升级:直接 exec 新版,免去「回车 → 旧菜单 → 0 退出 → 再敲 sb」
+    # 命令行直接 sb -U 时不 exec,保持「升级完回 shell」的老行为
+    if [ "${_IN_MENU:-0}" = "1" ] && [ -x "$SELF_BIN" ] && has_tty; then
+        info "正在载入新版菜单..."
+        printf '\n'
+        exec "$SELF_BIN"
+    fi
     info "重新敲 sb 生效(当前这次运行的还是旧版)"
 }
 
@@ -2389,6 +2396,7 @@ _mi() { printf " ${CYN}%2s${NC} . %b\n" "$1" "$2"; }
 
 do_menu() {
     check_env
+    _IN_MENU=1
     while :; do
         clear 2>/dev/null || true
         show_banner
