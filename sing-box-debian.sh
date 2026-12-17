@@ -36,7 +36,7 @@
 set -u
 
 SB_FALLBACK_VERSION="1.14.3"          # GitHub API 不可用时的兜底版本
-SCRIPT_VER="1.5.2"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
+SCRIPT_VER="1.5.3"                    # 本脚本自身版本(用于判断 sb 是否需要更新)
 CONF_DIR="/etc/sb-onekey"
 PARAMS="$CONF_DIR/params.env"
 BIN="/usr/local/bin/sb-onekey"        # sing-box 二进制(不是本脚本)
@@ -779,6 +779,18 @@ get_ip() {
     printf '%s\n' "$_ip"
 }
 
+# 解析域名到 IPv4:优先 nslookup,没装 dnsutils 的最小化系统退回 getent
+dns_ip() {  # $1=域名
+    local _r=""
+    if command -v nslookup >/dev/null 2>&1; then
+        _r="$(nslookup "$1" 2>/dev/null | awk '/^Address: /{print $2}' | tail -1)"
+    fi
+    if [ -z "$_r" ]; then
+        _r="$(getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1{print $1}')"
+    fi
+    printf '%s' "$_r"
+}
+
 port_state() {  # $1=端口 $2=tcp|udp  输出带颜色的监听状态
     port_listen "$1" "$2"
     case $? in
@@ -857,7 +869,7 @@ preflight() {  # 返回 0=可以继续
     fi
     if [ "${TLS_MODE:-steal}" = "own" ] && [ -n "${DOMAIN:-}" ]; then
         _pip="$(get_ip 2>/dev/null)" || _pip=""
-        _dns="$(nslookup "$DOMAIN" 2>/dev/null | awk '/^Address: /{print $2}' | tail -1)"
+        _dns="$(dns_ip "$DOMAIN")"
         if [ -n "$_dns" ] && [ -n "$_pip" ] && [ "$_dns" != "$_pip" ]; then
             warn "$DOMAIN 解析到 $_dns,本机是 $_pip —— A 记录没指对,ACME 会签不下来"
             _pf=1
@@ -1295,7 +1307,9 @@ acme_issue() {
         ok "证书已存在且 30 天内不会过期,跳过签发"
     else
         info "申请证书 $DOMAIN (HTTP-01 / webroot) ..."
-        "$ACME_HOME/acme.sh" --issue -d "$DOMAIN" -w "$WEBROOT" --keylength ec-256 --server letsencrypt \
+        # ★ acme.sh v3.1.9 起拒绝 --keylength ec-256(要求 ec-384 或加 --force);
+        #   统一用 ec-384 + --force:--force 同时兼容旧机已有 ec-256 证书时换密钥长度
+        "$ACME_HOME/acme.sh" --issue -d "$DOMAIN" -w "$WEBROOT" --keylength ec-384 --force --server letsencrypt \
             || die "证书签发失败。逐项检查:
   1) $DOMAIN 的 A 记录是否已指到本机(灰云,别开 CDN 代理)
   2) 安全组是否放行 80
@@ -1371,6 +1385,9 @@ do_site() {
 do_domain() {
     check_env
     [ -f "$PARAMS" ] || die "请先安装节点(sb -i),再用 sb domain 切换成自有域名"
+    # ★ 必须在 load_params 之前取环境变量:source params.env 会把 DOMAIN/ACME_EMAIL 覆盖成空
+    _env_domain="${DOMAIN:-}"
+    _env_email="${ACME_EMAIL:-}"
     load_params
     shift || true
 
@@ -1382,7 +1399,7 @@ do_domain() {
 
     # 非交互也能跑:域名/邮箱可用环境变量给(DOMAIN=... ACME_EMAIL=... SITE_THEME=...)
     printf '\n当前: 模式=%s  SNI=%s\n' "$TLS_MODE" "$SNI"
-    _d="$(env_val DOMAIN)"
+    _d="${_env_domain:-$(env_val DOMAIN)}"
     if [ -z "$_d" ]; then
         has_tty || die "非交互环境请用环境变量: DOMAIN=node.example.com sb domain"
         printf '自有域名(如 node.example.com,必须已把 A 记录指到本机): '
@@ -1393,7 +1410,7 @@ do_domain() {
     DOMAIN="$_d"
     case "$DOMAIN" in *.*) ;; *) die "域名至少要有一个点: $DOMAIN" ;; esac
 
-    _m="$(env_val ACME_EMAIL)"
+    _m="${_env_email:-$(env_val ACME_EMAIL)}"
     if [ -z "$_m" ] && has_tty; then
         printf 'ACME 通知邮箱(可空,回车跳过): '
         _m="$(tty_read)" || _m=""
@@ -1404,7 +1421,7 @@ do_domain() {
 
     # DNS 必须先指对,否则 ACME 必然失败(白等两分钟)
     _pip="$(get_ip 2>/dev/null)" || _pip=""
-    _dns="$(nslookup "$DOMAIN" 2>/dev/null | awk '/^Address: /{print $2}' | tail -1)"
+    _dns="$(dns_ip "$DOMAIN")"
     if [ -n "$_dns" ] && [ -n "$_pip" ] && [ "$_dns" != "$_pip" ]; then
         warn "$DOMAIN 解析到 $_dns,本机是 $_pip"
         confirm_yn "A 记录还没指对,继续会签发失败。仍要继续?" || { warn "已取消,先把 A 记录改到 $_pip"; return 0; }
@@ -1604,7 +1621,7 @@ do_doctor() {
 
     # 5 域名解析
     if [ "$TLS_MODE" = "own" ]; then
-        _dns="$(nslookup "$DOMAIN" 2>/dev/null | awk '/^Address: /{print $2}' | tail -1)"
+        _dns="$(dns_ip "$DOMAIN")"
         if [ -z "$_dns" ]; then _ck "DNS $DOMAIN" 0 "解析不到"
         elif [ -n "$_ip" ] && [ "$_dns" != "$_ip" ]; then _ck "DNS $DOMAIN" 0 "$_dns ≠ 本机 $_ip"
         else _ck "DNS $DOMAIN" 1 "$_dns"; fi
